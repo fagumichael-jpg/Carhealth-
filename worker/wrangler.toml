@@ -1,0 +1,14 @@
+name = "car-health"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Saved scan and drive summaries, so history survives a phone change.
+# Create it with:  npx wrangler kv namespace create HISTORY   then paste the id here.
+[[kv_namespaces]]
+binding = "HISTORY"
+id = "PASTE_KV_ID_HERE"
+
+# Secrets (never put these in this file):
+#   npx wrangler secret put ANTHROPIC_API_KEY
+#   npx wrangler secret put APP_TOKEN        (any long password; type the same one in the app's Settings)
