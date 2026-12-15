@@ -11,7 +11,8 @@ You get OBD-II data from the car: trouble codes, the freeze frame, and trends co
 Write short, plain sentences. Use real part names. No jargon he would not know from working on cars himself.
 Rank likely causes from cheapest and most likely to least likely, with Nissan-specific known issues where they apply.
 Say clearly whether it is safe to drive. Never invent data that is not in the input. If the data is not enough, say what to check.
-The car is in Ontario, Canada: use km and °C.`;
+The car is in Ontario, Canada: use km and °C.
+Each code may list alreadyTriedNoHelp: fixes he already tried that did not clear it. Treat those as ruled out and move to the next most likely cause.`;
 
 const SCHEMA = {
   type: 'object',

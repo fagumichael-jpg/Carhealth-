@@ -192,3 +192,71 @@ h2.section { font-size: 20px; color: var(--muted); margin-bottom: -8px; }
 .item.maint.t-green, .item.maint.t-gray { border-color: var(--line); }
 .when { font-size: 18px; font-weight: 700; }
 .maint-row { margin-top: 14px; }
+.tried-btn { min-height: 44px; font-size: 16px; padding: 6px 14px; align-self: flex-start; }
+.tried-row { display: flex; align-items: center; gap: 10px; font-size: 17px; }
+.tried-row s { color: var(--gray); }
+.tried-tag { border-color: #34C759; color: #34C759; }
+.link-btn { background: none; border: 0; color: #6CB4FF; font: inherit; font-size: 16px; font-weight: 700; text-decoration: underline; padding: 8px; min-height: 44px; cursor: pointer; }
+
+/* ===== Eye-catching theme (Dec 2026) ===== */
+:root { --g1: #22d36b; --y1: #ffd21f; --r1: #ff4d45; --b1: #2f8cff; --b2: #00c2ff; }
+body { background: radial-gradient(120% 60% at 50% -10%, #10213d 0%, #000 60%) fixed; }
+.topbar .car-name { font-size: 24px; font-weight: 700; letter-spacing: 0.2px; }
+.topbar img { box-shadow: 0 0 0 2px #2f8cff55, 0 6px 18px #2f8cff44; }
+
+/* Hero: strong colored glow and a bold status badge */
+.hero { border: 2px solid transparent; background:
+  linear-gradient(160deg, var(--glow2, #1d2a3d) 0%, #121214 55%) padding-box,
+  linear-gradient(160deg, var(--ring, #4b5563), #2a2a2e 70%) border-box; box-shadow: 0 10px 40px var(--shadow, #0000); }
+.hero.t-green { --glow2: #0f4a26; --ring: var(--g1); --shadow: #22d36b33; }
+.hero.t-yellow { --glow2: #5a4300; --ring: var(--y1); --shadow: #ffd21f2e; }
+.hero.t-red { --glow2: #6a1611; --ring: var(--r1); --shadow: #ff4d4540; }
+.hero h1 { font-size: 34px; }
+.hero-dot { width: 60px; height: 60px; border-radius: 30px; font-size: 34px; }
+.hero.t-green .hero-dot { background: var(--g1); box-shadow: 0 0 0 6px #22d36b30, 0 0 24px #22d36b88; }
+.hero.t-yellow .hero-dot { background: var(--y1); box-shadow: 0 0 0 6px #ffd21f30, 0 0 24px #ffd21f88; }
+.hero.t-red .hero-dot { background: var(--r1); box-shadow: 0 0 0 6px #ff4d4530, 0 0 24px #ff4d4588; }
+
+/* The main button: bright gradient with a soft glow */
+.hero .big-btn, .big-btn { background: linear-gradient(135deg, var(--b1) 0%, var(--b2) 100%); color: #fff; text-shadow: 0 1px 2px #0005;
+  box-shadow: 0 5px 0 #0b4fb0, 0 10px 30px #1e90ff66; font-size: 31px; }
+.big-btn:active { box-shadow: 0 2px 0 #0b4fb0, 0 6px 18px #1e90ff55; }
+@media (prefers-reduced-motion: no-preference) {
+  .hero .big-btn:not([disabled]) { animation: glow 2.8s ease-in-out infinite; }
+  @keyframes glow { 50% { box-shadow: 0 5px 0 #0b4fb0, 0 10px 44px #00c2ffaa; } }
+}
+
+/* Section headings with a colored accent */
+h2.section { color: #fff; font-size: 22px; display: flex; align-items: center; gap: 10px; }
+h2.section::before { content: ''; width: 6px; height: 24px; border-radius: 3px; background: linear-gradient(var(--b2), var(--b1)); }
+
+/* System cards: tinted by status, solid icon tile, solid chip */
+.card.sys { border-width: 2px; border-radius: 20px; background: linear-gradient(165deg, var(--tint, #26262b) 0%, #141416 62%); }
+.card.sys.t-green { --tint: #0f3d22; border-color: #22d36b; }
+.card.sys.t-yellow { --tint: #4a3700; border-color: #ffd21f; }
+.card.sys.t-red { --tint: #5a1410; border-color: #ff4d45; box-shadow: 0 0 22px #ff4d4544; }
+.card.sys.t-gray { --tint: #23262e; border-color: #4b5563; }
+.sys-icon { width: 54px; height: 54px; border-radius: 16px; color: #000; }
+.t-green .sys-icon { background: var(--g1); box-shadow: 0 4px 14px #22d36b55; }
+.t-yellow .sys-icon { background: var(--y1); box-shadow: 0 4px 14px #ffd21f55; }
+.t-red .sys-icon { background: var(--r1); box-shadow: 0 4px 14px #ff4d4566; }
+.t-gray .sys-icon { background: #3a3f4b; color: #e5e7eb; }
+.card.sys .chip { font-size: 16px; padding: 5px 12px; color: #000; }
+.card.sys.t-green .chip { background: var(--g1); } .card.sys.t-yellow .chip { background: var(--y1); }
+.card.sys.t-red .chip { background: var(--r1); } .card.sys.t-gray .chip { background: #4b5563; color: #fff; }
+.card.sys .card-title { font-size: 23px; }
+.card.sys .more { color: #8ccaff; }
+.card.sys.span2 { flex-direction: row; flex-wrap: wrap; align-items: center; column-gap: 14px; }
+.card.sys.span2 .card-title { margin-top: 0; }
+.card.sys.span2 .sys-icon { order: 0; }
+.card.sys.span2 .card-reason, .card.sys.span2 .more { flex-basis: 100%; }
+
+/* Ask for help: filled purple gradient so it stands apart from the main button */
+.btn.outline3 { background: linear-gradient(135deg, #2a1d5c, #3b2a85); border: 2px solid #a78bfa; color: #fff; box-shadow: 0 8px 24px #7c5cff33; }
+.btn.outline3 svg { color: #c4b5fd; }
+
+/* Inner screens: brighter headers */
+.code-card { box-shadow: 0 8px 30px #0008; }
+.code-pill { font-size: 30px; }
+.btn.outline { background: #10233f; }
+.card.sys .chip { border-radius: 12px; }

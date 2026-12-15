@@ -4,6 +4,7 @@
 
 import * as store from './data/store.js';
 import { describe } from './data/codes.js';
+import { triedFor, rankCauses } from './data/tried.js';
 import { uniqueCodes, batteryStatus, coolingStatus, fuelStatus } from './data/health.js';
 
 export async function buildContext() {
@@ -18,7 +19,7 @@ export async function buildContext() {
     car: '2017 Nissan Maxima, 3.5L VQ35DE V6, CVT',
     scannedAt: scan ? new Date(scan.at).toISOString() : null,
     engineLightOn: scan ? scan.mil : null,
-    codes: codes.map((c) => ({ code: c.code, kinds: c.kinds, module: c.module, meaning: describe(c.code).title, firstSeen: new Date(firstSeen[c.code]).toISOString().slice(0, 10) })),
+    codes: codes.map((c) => ({ code: c.code, kinds: c.kinds, module: c.module, meaning: describe(c.code).title, firstSeen: new Date(firstSeen[c.code]).toISOString().slice(0, 10), alreadyTriedNoHelp: Object.keys(triedFor(c.code)) })),
     freezeFrame: scan?.freeze || null,
     distanceWithLightOnKm: scan?.distMil ?? null,
     misfiresLastDrive: scan?.misfires || null,
@@ -62,16 +63,17 @@ function localAnswer(ctx, question) {
     };
   }
   const d = describe(codes[0].code);
-  const fixes = d.fixes.filter((f) => f.tag !== 'shop' || d.fixes.length < 3);
-  const evap = /^P04(4|5)/.test(codes[0].code);
+  const ranked = rankCauses(codes[0].code, d.fixes || []);
+  const fixes = ranked.next;
+  const evap = /^P04(4|5)/.test(codes[0].code) && !ranked.done.length;
   return {
     summary: evap
       ? 'Most likely a loose or worn gas cap, or a stuck purge valve. The leak test failed on a cold start with the tank about half full, and nothing else in the engine looks off. Safe to drive while you sort it out.'
       : `${d.title}. ${d.safe} ${fixes[0] ? 'Start with the ' + fixes[0].name.toLowerCase() + '.' : ''}`,
-    causes: d.fixes.slice(0, 3).map((f, i) => ({ name: f.name, odds: ['Most likely', 'Possible', 'Less likely'][i], pct: [70, 45, 20][i], why: f.note })),
+    causes: fixes.map((f, i) => ({ name: f.name, odds: ['Most likely', 'Possible', 'Less likely'][i], pct: [70, 45, 20][i], why: f.note })),
     steps: evap
       ? ['Check the gas cap. Look for cracks in the rubber ring, then tighten it until it clicks.', 'Drive normally for a week. If the light goes off on its own, that was it.', 'Still on? Check the purge valve next, or get a smoke test to find the leak.']
-      : d.fixes.slice(0, 3).map((f) => f.name + ': ' + f.note),
+      : [...(ranked.done.length ? ['Already ruled out: ' + ranked.done.map((f) => f.name.toLowerCase()).join(', ') + '.'] : []), ...fixes.map((f) => f.name + ': ' + f.note)],
     answer: question
       ? d.level === 'red'
         ? 'Not a good idea until this is fixed. ' + d.safe

@@ -5,6 +5,7 @@ import { describe, TAGS } from './data/codes.js';
 import { engineCard, batteryStatus, coolingStatus, fuelStatus, overall, uniqueCodes, learningState, METRICS, economyStatus, batteryStrength, electricalParts } from './data/health.js';
 import { maintStatus, maintCard, setOdometer, markDone, seedPracticeMaint } from './data/maintenance.js';
 import { askForHelp } from './ai.js';
+import { rankCauses, markTried, undoTried } from './data/tried.js';
 import { SCENARIOS } from './obd/transport-sim.js';
 import { bleSupported } from './obd/transport-ble.js';
 import { esc, ICON, SYMBOL, COLOR, FG, back, temp, tempUnit, toTemp, speed, dist, speedUnit, toSpeed, dayName, when, lineChart, barChart, carMap } from './ui/util.js';
@@ -135,6 +136,18 @@ const ACTIONS = {
     setOdometer(v);
     render();
   },
+  tried: (arg) => {
+    const [code, i] = arg.split('|');
+    const f = (describe(code).fixes || [])[+i];
+    if (f) markTried(code, f.name);
+    render();
+  },
+  untried: (arg) => {
+    const [code, i] = arg.split('|');
+    const f = (describe(code).fixes || [])[+i];
+    if (f) undoTried(code, f.name);
+    render();
+  },
   doneAsk: (id) => ((ui.doneAsk = id), render()),
   doneCancel: () => ((ui.doneAsk = null), render()),
   done: async (id) => {
@@ -239,7 +252,7 @@ const SYS_ICON = {
   maint: '<path d="M30 8a9 9 0 0 0-8.5 12L8 33.5a3.5 3.5 0 0 0 5 5L26.5 25A9 9 0 0 0 39 15l-5.5 5.5-5-1-1-5z"/>',
   other: '<circle cx="24" cy="24" r="13"/><path d="M9 14a19 19 0 0 0 0 20M39 14a19 19 0 0 1 0 20"/><path d="M24 17v9M24 31v.5"/>',
 };
-const sysIcon = (id, tone) => `<svg width="30" height="30" viewBox="0 0 48 48" fill="none" stroke="${COLOR[tone]}" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">${SYS_ICON[id] || SYS_ICON.other}</svg>`;
+const sysIcon = (id, tone) => `<svg width="30" height="30" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">${SYS_ICON[id] || SYS_ICON.other}</svg>`;
 
 function card(c, href, span) {
   return `<a class="card sys t-${c.tone}${span ? ' span2' : ''}" href="${href}">
@@ -277,6 +290,25 @@ async function home({ scan, drives }) {
   <a class="link-btn" href="#/live">Live data and settings (advanced)</a>`;
 }
 
+// "Most likely causes", re-ranked as the person crosses off fixes they tried.
+function causesBox(code, fixes) {
+  const r = rankCauses(code, fixes);
+  const idx = (f) => fixes.indexOf(fixes.find((x) => x.name === f.name));
+  const short = (n) => esc(n.replace(/ \(.*\)$/, ''));
+  const rows = r.next
+    .map((f, i) => `<div class="cause"><div class="row" style="justify-content:space-between;align-items:baseline;gap:8px"><b>${i + 1}. ${short(f.name)}</b><span class="odds odds${i}">${['Most likely now', 'Possible', 'Less likely'][i].replace(' now', r.done.length ? ' now' : '')}</span></div>
+      <div class="bar"><div style="width:${[75, 45, 20][i]}%" class="odds-bar${i}"></div></div>
+      ${f.tag === 'shop' ? '<div class="small muted">A job for a mechanic.</div>' : `<button class="btn outline auto tried-btn" data-act="tried" data-arg="${esc(code)}|${idx(f)}">Tried it, didn't help</button>`}</div>`)
+    .join('');
+  const done = r.done
+    .map((f) => `<div class="tried-row"><span class="badge xs b-green" aria-hidden="true">✓</span><div style="flex:1"><s>${short(f.name)}</s> <span class="muted small">ruled out ${esc(dayName(f.triedAt))}</span></div><button class="link-btn" data-act="untried" data-arg="${esc(code)}|${idx(f)}">Undo</button></div>`)
+    .join('');
+  return `<div class="affects"><div class="label">Most likely causes</div>
+    ${r.allTried ? '<div class="body">You\'ve tried everything on the list. Time for a mechanic, or tap "Ask" below.</div>' : rows}
+    ${done ? `<div class="label-sm" style="margin-top:4px">Already tried</div>${done}` : ''}
+    <div class="small muted">After a fix, clear the codes and drive for a few days. If the light comes back, tap "Tried it, didn't help" and the list moves to the next one. How to check each one is under Possible fixes.</div></div>`;
+}
+
 async function engine({ scan, scans }) {
   if (!scan) {
     return `${back()}<h1>Engine light</h1><div class="body">No check yet. Plug in the adapter, turn the key to ON, and tap the button.</div>
@@ -310,6 +342,7 @@ async function engine({ scan, scans }) {
       const kind = c.kinds.map((k) => KIND_NOTE[k]).join(' ');
       const fixOpen = ui['fix' + idx];
       const fixes = d.fixes || [];
+      const tried = Object.fromEntries(rankCauses(c.code, fixes).done.map((f) => [f.name, { at: f.triedAt }]));
       const days = first ? Math.max(0, Math.round((Date.now() - first) / 86400000)) : 0;
       const since = first ? (days === 0 ? 'First seen today' : `First seen ${dayName(first)} (${days} day${days === 1 ? '' : 's'} ago)`) : 'First seen today';
       const driven = scan.mil && scan.distMil > 0 ? ' · ' + dist(scan.distMil) + ' with light on' : '';
@@ -327,11 +360,7 @@ async function engine({ scan, scans }) {
         <div class="code-body">
           <div class="safe ${okSafe ? 'ok' : 'bad'}"><span class="badge sm ${okSafe ? 'b-green' : 'b-red'}" aria-hidden="true">${okSafe ? '✓' : '!'}</span><span>${esc(d.safe)}</span></div>
           <div class="body" style="font-size:19px">${esc(d.detail)}</div>
-          ${fixes.length ? `<div class="affects"><div class="label">Most likely causes</div>${fixes
-            .filter((f) => f.tag !== 'shop')
-            .slice(0, 3)
-            .map((f, i) => `<div class="cause"><div class="row" style="justify-content:space-between;align-items:baseline;gap:8px"><b>${i + 1}. ${esc(f.name.replace(/ \(.*\)$/, ''))}</b><span class="odds odds${i}">${['Most likely', 'Possible', 'Less likely'][i]}</span></div><div class="bar"><div style="width:${[75, 45, 20][i]}%" class="odds-bar${i}"></div></div></div>`)
-            .join('')}<div class="small muted">How to check each one is under Possible fixes.</div></div>` : ''}
+          ${fixes.length ? causesBox(c.code, fixes) : ''}
           ${d.effects && d.effects.length ? `<div class="affects"><div class="label">What it affects</div>${d.effects
             .map((e) => `<div class="affect"><span class="badge xs ${e.ok ? 'b-green' : 'b-yellow'}" aria-hidden="true">${e.ok ? '✓' : '!'}</span><div><b>${esc(e.name)}</b> <span class="muted">${esc(e.note)}</span></div></div>`)
             .join('')}</div>` : ''}
@@ -348,6 +377,7 @@ async function engine({ scan, scans }) {
           const canMap = !!(f.spot || f.hose);
           return `<div class="item" style="padding:14px 16px"><span class="num">${i + 1}</span><div class="stack6" style="flex:1;min-width:0">
             <div class="item-name">${esc(f.name)}</div><div class="item-note">${esc(f.note)}</div>
+            ${tried[f.name] ? `<span class="tag tried-tag">✓ Tried ${esc(dayName(tried[f.name].at))}, didn't fix it</span>` : ''}
             ${tag ? `<span class="tag" style="border-color:${tag.color};color:${tag.color}">${esc(tag.label)}</span>` : ''}
             ${canMap ? `<button class="btn outline auto" data-act="map" data-arg="${key}">${ui.map === key ? 'Hide picture' : 'Show me where'}</button>` : ''}
             ${canMap && ui.map === key ? `<div style="margin-left:-46px">${carMap(f)}</div>` : ''}
