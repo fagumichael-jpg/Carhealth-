@@ -299,6 +299,10 @@ export class SimTransport {
       const avg = bad ? 31 : 0;
       return [['7E8', [0x46, ...rec(mid, 0x0b, 0x24, avg, 0, 0xffff), ...rec(mid, 0x0c, 0x24, last, 0, 0xffff)]]];
     }
+    if (mid === 0x01 || mid === 0x05) {
+      // Sensor response tests: value sits comfortably inside its limits.
+      return [['7E8', [0x46, ...rec(mid, 0x01, 0x0a, mid === 1 ? 610 : 590, 200, 1000), ...rec(mid, 0x02, 0x0a, mid === 1 ? 420 : 440, 100, 900)]]];
+    }
     if (mid === 0x21 || mid === 0x22) {
       // Catalyst efficiency test: higher is better, must stay above min.
       return [['7E8', [0x46, ...rec(mid, 0x80, 0x01, mid === 0x21 ? 412 : 398, 180, 0xffff)]]];

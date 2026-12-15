@@ -41,6 +41,12 @@ export async function seedPracticeHistory() {
         ltftB1: +(3.9 + noise(0.8)).toFixed(1),
         ltftB2: +(2.3 + noise(0.8)).toFixed(1),
         misfireTotal: mis3,
+        idleRpm: Math.round(700 + noise(15)),
+        idleThrottle: +(15.5 + noise(0.5)).toFixed(1),
+        idleMaf: +(3.4 + noise(0.15)).toFixed(2),
+        o2B1: +(0.78 + noise(0.04)).toFixed(2),
+        o2B2: +(0.74 + noise(0.04)).toFixed(2),
+        economy: +(11.4 + noise(0.7) + (ambient < 0 ? 0.6 : 0)).toFixed(1),
         misfires: [1, 2, 3, 4, 5, 6].map((c) => ({ cyl: c, last: c === 3 ? mis3 : 0 })),
         practice: true,
       });

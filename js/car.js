@@ -7,7 +7,7 @@ import { BleTransport } from './obd/transport-ble.js';
 import { SimTransport } from './obd/transport-sim.js';
 import * as store from './data/store.js';
 
-const CORE = ['rpm', 'speed', 'coolant', 'ltftB1', 'ltftB2', 'stftB1', 'stftB2'];
+const CORE = ['rpm', 'speed', 'coolant', 'ltftB1', 'ltftB2', 'stftB1', 'stftB2', 'maf', 'throttle'];
 
 class Car extends EventTarget {
   constructor() {
@@ -196,7 +196,7 @@ class Car extends EventTarget {
   }
 
   _startDrive(extra) {
-    this.drive = { startAt: Date.now(), samples: 0, idleV: [], driveV: [], warmTemps: [], ltft1: [], ltft2: [], maxTemp: null, startTemp: null, warmAt: null, distanceKm: 0, lastAt: null, offSince: null, ...extra };
+    this.drive = { startAt: Date.now(), samples: 0, idleV: [], driveV: [], warmTemps: [], ltft1: [], ltft2: [], idleRpm: [], idleThr: [], idleMaf: [], fuelG: 0, maxTemp: null, startTemp: null, warmAt: null, distanceKm: 0, lastAt: null, offSince: null, ...extra };
   }
 
   _track(v) {
@@ -207,6 +207,11 @@ class Car extends EventTarget {
     }
     const now = v.at;
     if (d.lastAt && v.speed != null) d.distanceKm += (v.speed * (now - d.lastAt)) / 3600000;
+    // Fuel burned, from air flow: gasoline burns at about 14.7 g of air per g of fuel.
+    if (d.lastAt && v.maf != null) {
+      const trim = 1 + ((v.stftB1 || 0) + (v.ltftB1 || 0)) / 100;
+      d.fuelG += ((v.maf / 14.7) * trim * (now - d.lastAt)) / 1000;
+    }
     d.lastAt = now;
     d.samples++;
     if (v.coolant != null) {
@@ -216,13 +221,20 @@ class Car extends EventTarget {
     }
     const warm = v.coolant != null && v.coolant >= 80;
     if (v.rpm > 400 && v.volts != null && d.warmAt && now - d.warmAt > 30000) {
-      if (v.speed < 1) d.idleV.push(v.volts);
+      if (v.speed < 1) {
+        d.idleV.push(v.volts);
+        if (v.throttle != null) d.idleThr.push(v.throttle);
+      }
       else if (v.speed > 10) d.driveV.push(v.volts);
     }
     if (warm && d.warmAt && now - d.warmAt > 60000) {
       d.warmTemps.push(v.coolant);
       if (v.ltftB1 != null) d.ltft1.push(v.ltftB1);
       if (v.ltftB2 != null) d.ltft2.push(v.ltftB2);
+      if (v.speed < 1 && v.rpm > 400) {
+        d.idleRpm.push(v.rpm);
+        if (v.maf != null) d.idleMaf.push(v.maf);
+      }
     }
     // Engine off for 10 seconds = drive over.
     if (!v.rpm) {
@@ -239,7 +251,12 @@ class Car extends EventTarget {
     if (mins < 2 && d.crankV == null) return null;
     const med = (a) => (a.length ? [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)] : null);
     let misfires = null;
-    if (this.obd && this.state === 'connected') misfires = await this.obd.readMisfires().catch(() => null);
+    let o2 = {};
+    if (this.obd && this.state === 'connected') {
+      misfires = await this.obd.readMisfires().catch(() => null);
+      o2 = await this.obd.readO2Margins().catch(() => ({}));
+    }
+    const liters = d.fuelG / 745; // gasoline: about 745 g per litre
     const summary = {
       startAt: d.startAt,
       durationMin: Math.round(mins),
@@ -253,6 +270,13 @@ class Car extends EventTarget {
       maxTemp: d.warmAt ? d.maxTemp : null,
       ltftB1: med(d.ltft1),
       ltftB2: med(d.ltft2),
+      idleRpm: med(d.idleRpm),
+      idleThrottle: med(d.idleThr),
+      idleMaf: med(d.idleMaf),
+      o2B1: o2.o2B1 ?? null,
+      o2B2: o2.o2B2 ?? null,
+      fuelL: Math.round(liters * 100) / 100,
+      economy: d.distanceKm >= 1 ? Math.round((liters / d.distanceKm) * 1000) / 10 : null,
       misfires,
       misfireTotal: misfires ? misfires.reduce((s, c) => s + (c.last || 0), 0) : null,
       practice: this.practice,

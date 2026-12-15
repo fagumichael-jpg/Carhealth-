@@ -175,6 +175,19 @@ export class Obd {
     return out;
   }
 
+  // Front O2 / air-fuel sensor self-tests (monitor IDs 01 = bank 1, 05 = bank 2).
+  // Returns how much room each has before failing, 0 (failing) to 1 (lots of room).
+  async readO2Margins() {
+    const out = {};
+    for (const [mid, key] of [[0x01, 'o2B1'], [0x05, 'o2B2']]) {
+      const rows = await this.readMode6(mid);
+      if (!rows.length) continue;
+      const m = Math.min(...rows.map((r) => (r.max > r.min ? Math.min(r.value - r.min, r.max - r.value) / ((r.max - r.min) / 2) : 1)));
+      out[key] = Math.max(0, Math.min(1, m));
+    }
+    return out;
+  }
+
   // Watch the battery while the engine starts. Call this with the engine OFF.
   // Resolves with the lowest voltage seen, once RPM shows the engine is running.
   async watchCranking({ timeoutMs = 120000, onTick } = {}) {

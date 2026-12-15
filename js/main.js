@@ -2,7 +2,8 @@ import { car } from './car.js';
 import * as store from './data/store.js';
 import { seedPracticeHistory } from './data/practice-seed.js';
 import { describe, TAGS } from './data/codes.js';
-import { engineCard, batteryStatus, coolingStatus, fuelStatus, overall, uniqueCodes, learningState, METRICS } from './data/health.js';
+import { engineCard, batteryStatus, coolingStatus, fuelStatus, overall, uniqueCodes, learningState, METRICS, economyStatus, batteryStrength, electricalParts } from './data/health.js';
+import { maintStatus, maintCard, setOdometer, markDone, seedPracticeMaint } from './data/maintenance.js';
 import { askForHelp } from './ai.js';
 import { SCENARIOS } from './obd/transport-sim.js';
 import { bleSupported } from './obd/transport-ble.js';
@@ -19,14 +20,14 @@ async function load() {
 }
 
 // ---------------- shell ----------------
-const ROUTES = { '': home, engine, battery, cooling, fuel, modules, help, live, settings: settingsScreen, history };
+const ROUTES = { '': home, engine, battery, cooling, fuel, modules, help, live, settings: settingsScreen, history, economy, maintenance };
 
 async function render() {
   const name = location.hash.replace(/^#\/?/, '').split('?')[0];
   const screen = ROUTES[name] || home;
   car.extraKeys = name === 'live' ? ['load', 'maf', 'timing', 'o2B1S1', 'o2B2S1', 'ecuVolts', 'fuel', 'iat'] : [];
   const html = await screen(await load());
-  app.innerHTML = (store.settings().practice ? '<div class="practice-banner">Practice mode · pretend car, not real data</div>' : '') + html;
+  app.innerHTML = (store.settings().practice ? '<div class="practice-banner"><span class="dot" style="background:#9b7bff"></span>Practice mode · pretend car</div>' : '') + html;
   if (render.scrollTop) window.scrollTo(0, 0);
   render.scrollTop = false;
 }
@@ -58,6 +59,12 @@ app.addEventListener('click', async (e) => {
   if (fn) {
     e.preventDefault();
     await fn(arg, el);
+  }
+});
+app.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target.id === 'q') {
+    e.preventDefault();
+    ACTIONS.ask();
   }
 });
 app.addEventListener('change', async (e) => {
@@ -122,6 +129,19 @@ const ACTIONS = {
     render();
   },
   closeOverlay: () => closeOverlay(),
+  setOdo: async () => {
+    const v = parseInt(((document.getElementById('odo') || {}).value || '').replace(/[^0-9]/g, ''), 10);
+    if (!v || v < 1000 || v > 1000000) return alertBox('Type the odometer in km, like 84200.');
+    setOdometer(v);
+    render();
+  },
+  doneAsk: (id) => ((ui.doneAsk = id), render()),
+  doneCancel: () => ((ui.doneAsk = null), render()),
+  done: async (id) => {
+    markDone(id, await store.all('drives'));
+    ui.doneAsk = null;
+    render();
+  },
 };
 
 async function applySetting(key, val) {
@@ -129,7 +149,10 @@ async function applySetting(key, val) {
     await car.disconnect();
     store.saveSettings({ practice: val });
     store.useDatabase(val);
-    if (val) await seedPracticeHistory();
+    if (val) {
+      await seedPracticeHistory();
+      seedPracticeMaint();
+    }
   } else if (key === 'scenario') {
     await car.disconnect();
     store.saveSettings({ scenario: val });
@@ -207,30 +230,49 @@ function statusLine(scan) {
   return `<div class="status-line muted"><span class="dot b-gray"></span>${scan ? 'Last checked ' + esc(when(scan.at)) : s.practice ? 'Practice car ready' : 'Not connected'}</div>`;
 }
 
+const SYS_ICON = {
+  engine: '<path d="M10 18h6l3-4h10v4h5l3 4h3v10h-3l-3 4H18l-4-4h-4z"/><path d="M4 22v8"/><path d="M4 26h6"/><path d="M22 14v-4h8"/>',
+  battery: '<rect x="6" y="14" width="36" height="24" rx="4"/><path d="M13 14v-4h6v4M29 14v-4h6v4"/><path d="M13 26h6M16 23v6M29 26h6"/>',
+  cooling: '<path d="M20 30V10a4 4 0 0 1 8 0v20a8 8 0 1 1-8 0z"/><path d="M24 18v16"/><path d="M32 14h6M32 20h6M32 26h4"/>',
+  fuel: '<path d="M27 6L13 27h10l-3 15 15-22H25z"/>',
+  economy: '<path d="M10 40V10a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v30"/><path d="M7 40h26"/><rect x="14" y="12" width="12" height="9" rx="1"/><path d="M30 18h4a3 3 0 0 1 3 3v12a2.5 2.5 0 0 0 5 0V17l-5-5"/>',
+  maint: '<path d="M30 8a9 9 0 0 0-8.5 12L8 33.5a3.5 3.5 0 0 0 5 5L26.5 25A9 9 0 0 0 39 15l-5.5 5.5-5-1-1-5z"/>',
+  other: '<circle cx="24" cy="24" r="13"/><path d="M9 14a19 19 0 0 0 0 20M39 14a19 19 0 0 1 0 20"/><path d="M24 17v9M24 31v.5"/>',
+};
+const sysIcon = (id, tone) => `<svg width="30" height="30" viewBox="0 0 48 48" fill="none" stroke="${COLOR[tone]}" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">${SYS_ICON[id] || SYS_ICON.other}</svg>`;
+
 function card(c, href, span) {
-  return `<div class="card t-${c.tone}${span ? ' span2' : ''}">
-    <div class="card-top"><span class="badge" aria-hidden="true">${SYMBOL[c.tone]}</span><div class="card-title">${esc(c.title)}</div><div class="card-word">${esc(c.word)}</div></div>
-    <div class="card-body"><div class="card-reason">${esc(c.reason)}</div><a class="btn" href="${href}">See details</a></div></div>`;
+  return `<a class="card sys t-${c.tone}${span ? ' span2' : ''}" href="${href}">
+    <span class="sys-icon">${sysIcon(c.id, c.tone)}</span>
+    <div class="card-title">${esc(c.title)}</div>
+    <span class="chip">${SYMBOL[c.tone]} ${esc(c.word)}</span>
+    <div class="card-reason">${esc(c.reason)}</div>
+    <div class="more">See details <span aria-hidden="true">›</span></div></a>`;
 }
 
 async function home({ scan, drives }) {
   const cards = [engineCard(scan), batteryStatus(drives), coolingStatus(drives), fuelStatus(drives, scan)];
   const o = overall(cards);
+  const eco = economyStatus(drives);
+  const mc = maintCard(drives);
   const learn = learningState(drives);
   return `
-  <div class="stack6">
-    <div style="font-size:18px;color:var(--muted);font-weight:700">2017 Nissan Maxima</div>
-    <h1>${esc(o.headline)}</h1>
-    <div class="muted" style="font-size:19px">${esc(o.sub)}</div>
-  </div>
-  <button class="big-btn" data-act="check" ${car.busy ? 'disabled' : ''}>${ICON.search} Check my car</button>
-  ${statusLine(scan)}
+  <header class="topbar"><img src="icons/icon-192.png" alt="" width="40" height="40"><div><div class="car-name">2017 Nissan Maxima</div><div class="small muted">Car Health</div></div></header>
+  <section class="hero t-${o.tone}">
+    <div class="row" style="align-items:flex-start"><span class="hero-dot" aria-hidden="true">${SYMBOL[o.tone]}</span>
+      <div class="stack6"><h1>${esc(o.headline)}</h1><div class="hero-sub">${esc(o.sub)}</div></div></div>
+    <button class="big-btn" data-act="check" ${car.busy ? 'disabled' : ''}>${ICON.search} Check my car</button>
+    ${statusLine(scan)}
+  </section>
   ${car.state === 'connected' && car.drive && car.drive.crankV == null && !car.live.rpm ? '<div class="status-line muted">Start the engine now to test the battery.</div>' : ''}
-  ${!learn.done && drives.length ? `<div class="status-line muted small">Learning what's normal for this car: day ${learn.day} of ${learn.of}</div>` : ''}
+  <div class="grid2 maint-row">${card(mc, '#/maintenance', true)}</div>
+  <h2 class="section">Your car's systems</h2>
   <div class="grid2">
     ${card(cards[0], '#/engine')}${card(cards[1], '#/battery')}${card(cards[2], '#/cooling')}${card(cards[3], '#/fuel')}
-    ${card({ tone: 'gray', title: 'Brakes and airbags', word: 'Not checked yet', reason: 'ABS, SRS and CVT need Nissan-specific requests. Coming later.' }, '#/modules', true)}
+    ${card(eco, '#/economy')}
+    ${card({ id: 'other', tone: 'gray', title: 'Brakes and airbags', word: 'Not checked yet', reason: 'ABS, SRS and CVT need Nissan-specific requests. Coming later.' }, '#/modules')}
   </div>
+  ${!learn.done && drives.length ? `<div class="status-line muted small">Learning what's normal for this car: day ${learn.day} of ${learn.of}</div>` : ''}
   <a class="btn outline3" href="#/help">${ICON.help} What's wrong? Ask for help</a>
   <a class="link-btn" href="#/live">Live data and settings (advanced)</a>`;
 }
@@ -264,31 +306,41 @@ async function engine({ scan, scans }) {
       const first = firstSeen[c.code];
       const fs = firstScanWith(c.code);
       const newer = fs ? codes.filter((x) => !uniqueCodes(fs).some((y) => y.code === x.code)).length : 0;
-      const kind = c.kinds.includes('stored') ? null : c.kinds.includes('pending') ? 'Pending: seen once, not confirmed yet. The light may not be on.' : 'Permanent: stays until the car\'s own test passes. Clearing won\'t remove it.';
+      const KIND_NOTE = { stored: 'Confirmed: the car turned the light on for this.', pending: 'Pending: seen once. If it happens again, the light comes on.', permanent: "Permanent: stays until the car's own test passes. Clearing won't remove it." };
+      const kind = c.kinds.map((k) => KIND_NOTE[k]).join(' ');
       const fixOpen = ui['fix' + idx];
       const fixes = d.fixes || [];
+      const days = first ? Math.max(0, Math.round((Date.now() - first) / 86400000)) : 0;
+      const since = first ? (days === 0 ? 'First seen today' : `First seen ${dayName(first)} (${days} day${days === 1 ? '' : 's'} ago)`) : 'First seen today';
+      const driven = scan.mil && scan.distMil > 0 ? ' · ' + dist(scan.distMil) + ' with light on' : '';
+      const okSafe = t !== 'red';
       return `
-      <div class="card t-${t}">
-        <div class="code-head bg-${t}">
-          <div class="code-num fg-${t}">${esc(c.code)}</div>
+      <div class="card code-card t-${t}">
+        <div class="code-top bg-${t}">
+          <div class="row" style="align-items:center;flex-wrap:wrap;gap:8px">
+            <span class="code-pill fg-${t}">${esc(c.code)}</span>
+            ${c.kinds.map((k) => `<span class="kind kind-${k}">${KIND_LABEL[k]}</span>`).join('')}
+          </div>
           <div class="code-title">${esc(d.title)}</div>
           <div class="small muted">${esc(d.sub)}${c.module && c.module !== 'Engine' ? ' · ' + esc(c.module) : ''}</div>
         </div>
-        <div style="padding:16px 18px;display:flex;flex-direction:column;gap:14px">
-          <div class="body">${esc(d.detail)}</div>
-          <div class="body" style="font-weight:700">${esc(d.safe)}</div>
-          ${kind ? `<div class="muted">${esc(kind)}</div>` : ''}
-          <div class="table blue">
-            <div class="tr"><span>Light first came on</span><b>${first ? esc(dayName(first)) : 'Today'}</b></div>
-            ${scan.distMil != null && scan.mil ? `<div class="tr"><span>Driven with light on</span><b>${esc(dist(scan.distMil))}</b></div>` : ''}
-            <div class="tr"><span>Getting worse?</span><b class="${newer ? 'fg-yellow' : 'fg-green'}">${newer ? 'New codes since' : 'No, steady'}</b></div>
-          </div>
+        <div class="code-body">
+          <div class="safe ${okSafe ? 'ok' : 'bad'}"><span class="badge sm ${okSafe ? 'b-green' : 'b-red'}" aria-hidden="true">${okSafe ? '✓' : '!'}</span><span>${esc(d.safe)}</span></div>
+          <div class="body" style="font-size:19px">${esc(d.detail)}</div>
+          ${fixes.length ? `<div class="affects"><div class="label">Most likely causes</div>${fixes
+            .filter((f) => f.tag !== 'shop')
+            .slice(0, 3)
+            .map((f, i) => `<div class="cause"><div class="row" style="justify-content:space-between;align-items:baseline;gap:8px"><b>${i + 1}. ${esc(f.name.replace(/ \(.*\)$/, ''))}</b><span class="odds odds${i}">${['Most likely', 'Possible', 'Less likely'][i]}</span></div><div class="bar"><div style="width:${[75, 45, 20][i]}%" class="odds-bar${i}"></div></div></div>`)
+            .join('')}<div class="small muted">How to check each one is under Possible fixes.</div></div>` : ''}
+          ${d.effects && d.effects.length ? `<div class="affects"><div class="label">What it affects</div>${d.effects
+            .map((e) => `<div class="affect"><span class="badge xs ${e.ok ? 'b-green' : 'b-yellow'}" aria-hidden="true">${e.ok ? '✓' : '!'}</span><div><b>${esc(e.name)}</b> <span class="muted">${esc(e.note)}</span></div></div>`)
+            .join('')}</div>` : ''}
+          ${kind ? `<div class="muted small">${esc(kind)}</div>` : ''}
+          <div class="history-line"><span>${esc(since + driven)}. ${newer ? '<b class="fg-yellow">New codes since then.</b>' : '<b class="fg-green">Steady, not getting worse.</b>'}</span></div>
         </div>
       </div>
-      ${d.effects && d.effects.length ? `<div class="stack"><h2>What it affects</h2>${d.effects
-        .map((e) => `<div class="item"><span class="badge sm ${e.ok ? 'b-green' : 'b-yellow'}" aria-hidden="true">${e.ok ? '✓' : '!'}</span><div class="stack6" style="gap:2px"><div class="item-name">${esc(e.name)}</div><div class="item-note">${esc(e.note)}</div></div></div>`)
-        .join('')}</div>` : ''}
-      ${fixes.length ? `<button class="btn" style="min-height:64px;font-size:22px" data-act="toggle" data-arg="fix${idx}" aria-expanded="${!!fixOpen}">${fixOpen ? 'Hide possible fixes' : 'Possible fixes' + (n > 1 ? ' for ' + esc(c.code) : '')}</button>` : ''}
+      ${idx === 0 ? askBox('Ask about this code', 'Example: Can I still drive it?') : ''}
+      ${fixes.length ? `<button class="btn" style="min-height:64px;font-size:22px" data-act="toggle" data-arg="fix${idx}" aria-expanded="${!!fixOpen}">${fixOpen ? 'Hide possible fixes' : 'Possible fixes' + (n > 1 ? ' for ' + esc(c.code) : '') + ' (' + fixes.length + ')'}</button>` : ''}
       ${fixOpen ? `<div class="stack"><div class="muted">Most likely first. Try them in this order.</div>${fixes
         .map((f, i) => {
           const key = idx + '-' + i;
@@ -306,21 +358,33 @@ async function engine({ scan, scans }) {
     .join('');
   const ff = scan.freeze;
   return `${back()}
-    <div class="row"><div style="flex:none;width:76px;height:76px;border-radius:18px;border:3px solid ${COLOR[tone]};display:flex;align-items:center;justify-content:center" class="bg-${tone}">${ICON.engine(COLOR[tone])}</div>
-      <div class="stack6"><h1 style="font-size:32px">${scan.mil ? 'Engine light is on' : codes.every((c) => !c.kinds.includes('stored')) ? 'Engine light is off' : n === 1 ? 'A code was found' : 'Codes were found'}</h1><div class="muted">${n} code${n > 1 ? 's' : ''} found · saved to history</div></div></div>
+    <section class="hero t-${tone}" style="gap:0"><div class="row"><div class="eng-icon" style="border-color:${COLOR[tone]}">${ICON.engine(COLOR[tone])}</div>
+      <div class="stack6"><h1 style="font-size:30px">${scan.mil ? 'Engine light is on' : codes.every((c) => !c.kinds.includes('stored')) ? 'Engine light is off' : n === 1 ? 'A code was found' : 'Codes were found'}</h1><div class="hero-sub" style="font-size:17px">${n} code${n > 1 ? 's' : ''} · checked ${esc(when(scan.at))}</div></div></div></section>
     ${cleared}
     ${blocks}
-    ${ff ? `<button class="btn outline left" data-act="toggle" data-arg="freeze">${ui.freeze ? 'Hide what the engine was doing' : 'What was the engine doing when this happened?'}</button>
-      ${ui.freeze ? `<div class="table blue" style="padding:4px 2px"><div class="tr muted" style="border:0">When ${esc(ff.code)} set:</div>
-        ${[['Car speed', ff.speed != null ? speed(ff.speed) + (ff.speed < 1 ? ' (stopped)' : '') : null], ['Engine temperature', ff.coolant != null ? temp(ff.coolant) + (ff.coolant < 50 ? ' (cold)' : '') : null], ['Outside air', ff.ambient != null ? temp(ff.ambient) : null], ['Fuel level', ff.fuel != null ? Math.round(ff.fuel) + '%' : null], ['Engine speed', ff.rpm != null ? Math.round(ff.rpm).toLocaleString() + ' RPM' : null], ['Engine load', ff.load != null ? Math.round(ff.load) + '%' : null], ['Fuel trim bank 1 (short / long)', ff.stftB1 != null ? `${ff.stftB1.toFixed(0)}% / ${ff.ltftB1.toFixed(0)}%` : null]]
+    ${ff ? `<button class="btn outline left" data-act="toggle" data-arg="freeze">${ui.freeze ? 'Hide engine snapshot' : 'What was the engine doing when this happened?'}</button>
+      ${ui.freeze ? `<div class="snap"><div class="muted small" style="grid-column:span 2">When ${esc(ff.code)} set:</div>
+        ${[['Car speed', ff.speed != null ? speed(ff.speed) : null], ['Engine temp', ff.coolant != null ? temp(ff.coolant) + (ff.coolant < 50 ? ' · cold' : '') : null], ['Outside air', ff.ambient != null ? temp(ff.ambient) : null], ['Fuel level', ff.fuel != null ? Math.round(ff.fuel) + '%' : null], ['Engine speed', ff.rpm != null ? Math.round(ff.rpm).toLocaleString() + ' RPM' : null], ['Engine load', ff.load != null ? Math.round(ff.load) + '%' : null], ['Fuel trim B1', ff.stftB1 != null ? `${ff.stftB1.toFixed(0)}% / ${ff.ltftB1.toFixed(0)}%` : null]]
           .filter((r) => r[1] != null)
-          .map((r) => `<div class="tr"><span>${r[0]}</span><b>${esc(r[1])}</b></div>`)
+          .map((r) => `<div class="snap-tile"><div class="l">${r[0]}</div><div class="v">${esc(r[1])}</div></div>`)
           .join('')}</div>` : ''}` : ''}
     <a class="big-btn" style="min-height:84px;font-size:26px" href="#/help">What's wrong? Ask for help</a>
     ${ui.askClear ? `<div class="notice bg-red" style="border-color:var(--red);font-weight:400"><div style="font-size:23px;font-weight:700" class="fg-red">Before you clear the codes</div>
         <div style="margin:8px 0 12px">The light will come back if the problem is still there. The car also forgets its self-test results for a while.</div>
         <div class="row"><button class="btn danger" data-act="doClear">Yes, clear it</button><button class="btn quiet" style="border-color:#fff;color:#fff" data-act="cancelClear">Cancel</button></div></div>`
       : `<button class="btn quiet" style="min-height:60px" data-act="startClear">Clear the codes and turn off the light</button>`}`;
+}
+
+const KIND_LABEL = { stored: 'Confirmed', pending: 'Pending', permanent: 'Permanent' };
+
+function askBox(label, placeholder) {
+  const a = ui.helpAnswer;
+  return `<div class="card ask-card">
+    <label for="q" class="ask-label">${esc(label)}</label>
+    <div class="ask-row"><input id="q" class="input" value="${esc(ui.helpQ || '')}" placeholder="${esc(placeholder)}" enterkeyhint="send"><button class="btn" style="width:auto;min-width:88px" data-act="ask">Ask</button></div>
+    ${ui.helpLoading ? '<div class="muted">Thinking it over…</div>' : ''}
+    ${ui.helpQ && a && a.answer && !ui.helpLoading ? `<div class="answer">${esc(a.answer)}</div><div class="small muted">${a.source === 'claude' ? 'Best guess from your car\'s data. Not a replacement for a mechanic.' : 'Practice answer from the app\'s built-in code list.'}</div>` : ''}
+  </div>`;
 }
 
 function verdictCard(tone, word, headline, body) {
@@ -364,22 +428,23 @@ async function battery({ drives, scan }) {
       gray: ['Not checked yet', 'No driving readings yet', 'Needs a drive with the app connected.'],
     },
   }[tab][tone];
-  const others = [];
-  const fs = fuelStatus(drives, scan);
-  const cs = coolingStatus(drives);
-  others.push({ tone: fs.parts.mis.tone === 'gray' ? 'gray' : fs.tone === 'green' ? 'green' : fs.tone, name: 'Misfires', note: fs.tone === 'green' ? 'None on any of the 6 cylinders' : fs.reason });
-  others.push({ tone: cs.tone, name: 'Engine cooling', note: cs.parts.warm.now ? `Warms up in ${Math.round(cs.parts.warm.now)} minutes${cs.tone === 'green' ? ', same as usual' : ''}` : cs.reason });
-  const cat = scan && scan.catalyst && scan.catalyst.length ? scan.catalyst : null;
-  others.push({ tone: cat ? (cat.every((c) => c.pass) ? 'green' : 'yellow') : 'gray', name: 'Catalytic converter', note: cat ? (cat.every((c) => c.pass) ? 'Passing its self-test with room to spare' : 'Close to failing its self-test') : 'Checked during "Check my car"' });
+  const parts = electricalParts(drives, scan);
+  const bs = batteryStrength(drives);
   return `${back()}
-    <div class="stack6"><div class="eyebrow">Early warning</div><h1>Battery and charging</h1></div>
+    <div class="stack6"><div class="eyebrow">Early warning</div><h1>Battery and electrical</h1></div>
+    ${bs ? `<section class="hero t-${bs.tone}" style="gap:10px"><div class="label-sm">Battery check</div>
+      <div class="row"><span class="hero-dot" aria-hidden="true">${SYMBOL[bs.tone]}</span><div class="stack6"><h1 style="font-size:30px">Battery is ${esc(bs.word.toLowerCase())}</h1>
+      <div class="hero-sub">Starting: ${bs.crank.toFixed(1)} V${bs.rest != null ? ` · Car off: ${bs.rest.toFixed(1)} V` : ''}</div></div></div>
+      ${bs.winter ? `<div class="body" style="font-size:19px"><b>Winter:</b> ${esc(bs.winter)}</div>` : ''}</section>` : ''}
     <div class="tabs">${Object.entries(T).map(([k, t]) => `<button class="tab" data-act="tab" data-arg="${k}" aria-pressed="${k === tab}">${esc(t.label)}</button>`).join('')}</div>
     <div class="card t-${tone}" style="padding:16px 18px;gap:8px"><div class="card-word fg-${tone}" style="font-size:20px">${esc(msgs[0])}</div><div class="headline">${esc(msgs[1])}</div><div class="body" style="font-size:19px">${esc(msgs[2])}</div>
       ${p.now != null ? `<div class="muted">Lately: ${p.now.toFixed(1)} V${p.band ? ` · normal for this car: ${p.band.lo.toFixed(1)} to ${p.band.hi.toFixed(1)} V` : ''}</div>` : ''}</div>
     ${p.series.length ? lineChart({ points: p.series, band: p.band, min: m.min, max: m.max, fmt: (v) => v.toFixed(1) + 'V', unitLabel: m.unit, label: `${m.unit} over time. Lately ${p.now?.toFixed(1)} volts.` }) : ''}
     <div class="small muted" style="font-size:17px;line-height:1.4">${learningNote(drives) || 'The green band is what\'s normal for <b>this</b> Maxima, learned from its first 2 weeks of driving. Nissan changes charging on purpose to save fuel, so we compare the car to itself.'}</div>
-    <div class="stack"><h2>Other things we watch</h2>
-      ${others.map((o) => `<div class="item" style="align-items:center"><span class="badge sm b-${o.tone}" aria-hidden="true">${SYMBOL[o.tone]}</span><div><div class="item-name">${esc(o.name)}</div><div class="item-note">${esc(o.note)}</div></div></div>`).join('')}
+    <div class="stack"><h2>Electrical parts we watch</h2>
+      <div class="small muted" style="font-size:17px">Parts known to wear out on this Maxima that the app can measure.</div>
+      ${parts.map((o) => `<div class="item"><span class="badge sm b-${o.tone}" aria-hidden="true">${SYMBOL[o.tone]}</span><div class="stack6" style="gap:2px"><div class="item-name">${esc(o.name)}</div><div class="item-note">${esc(o.note)}</div><div class="small muted">Watching: ${esc(o.what.toLowerCase())}</div></div></div>`).join('')}
+      <div class="small muted" style="font-size:16px">Not readable yet: CVT temperature, tire pressure sensors and the ABS module. Those need Nissan-specific requests.</div>
     </div>
     <a class="btn outline3" href="#/help">What's wrong? Ask for help</a>`;
 }
@@ -455,6 +520,56 @@ async function fuel({ drives, scan }) {
       <div class="bullet">The car feels weak when you press the gas</div>
     </div>
     <a class="btn outline3" href="#/help">What's wrong? Ask for help</a>`;
+}
+
+async function economy({ drives }) {
+  const st = economyStatus(drives);
+  const e = st.part;
+  const imp = store.settings().units === 'imperial';
+  const conv = (l) => (imp ? 235.21 / l : l); // L/100 km -> US mpg
+  const unit = imp ? 'mpg' : 'L/100 km';
+  const fmt = (l) => (l == null ? '–' : imp ? Math.round(conv(l)) + ' mpg' : l.toFixed(1) + ' L/100 km');
+  const last = st.drives[st.drives.length - 1];
+  const pts = e.series.map((p) => ({ at: p.at, v: conv(p.v) }));
+  const band = e.band && (imp ? { lo: conv(e.band.hi), hi: conv(e.band.lo) } : e.band);
+  const month = st.drives.filter((d) => d.at > Date.now() - 30 * 86400000);
+  const litres = month.reduce((s, d) => s + (d.fuelL || ((d.economy || 0) * (d.distanceKm || 0)) / 100), 0);
+  return `${back()}
+    <div class="stack6"><div class="eyebrow">Fuel economy</div><h1>Fuel economy</h1></div>
+    ${verdictCard(st.tone, st.word, e.now != null ? 'Lately ' + fmt(e.now) : 'No readings yet', st.reason + (e.band ? ` Normal for this car: ${fmt(e.band.lo)} to ${fmt(e.band.hi)}.` : ''))}
+    ${pts.length ? lineChart({ points: pts, band, min: imp ? 10 : 6, max: imp ? 35 : 18, fmt: (v) => Math.round(v) + '', unitLabel: unit + ' per drive', label: 'Fuel economy per drive' }) : ''}
+    <div class="table">
+      <div class="tr"><span>Last drive</span><b>${last ? fmt(last.economy) : '–'}</b></div>
+      <div class="tr"><span>Drives this month</span><b>${month.length}</b></div>
+      <div class="tr"><span>Gas used this month (about)</span><b>${month.length ? Math.round(imp ? litres * 0.264 : litres) + (imp ? ' gal' : ' L') : '–'}</b></div>
+    </div>
+    <div class="small muted" style="font-size:17px;line-height:1.4">Worked out from the engine's air flow sensor, so it's close but not exact. Winter, short trips and idling all use more gas.</div>
+    <div class="stack"><h2>If it gets worse, check</h2>
+      <div class="bullet">Tire pressure (cold tires lose air in winter)</div>
+      <div class="bullet">Engine air filter</div>
+      <div class="bullet">Dragging brakes: a wheel that's hotter than the others after a drive</div>
+    </div>`;
+}
+
+async function maintenance({ drives }) {
+  const st = maintStatus(drives);
+  const odoBox = `<div class="card ask-card"><label for="odo" class="ask-label">${st.hasOdo ? 'Odometer' : 'Enter the odometer to start'}</label>
+    ${st.hasOdo ? `<div class="body">About <b>${st.odo.toLocaleString()} km</b>. Adds up drives the app records.</div>` : '<div class="body">The 2017 Maxima doesn\'t share its odometer, so type it once. The app keeps count after that.</div>'}
+    <div class="ask-row"><input id="odo" class="input" inputmode="numeric" placeholder="${st.hasOdo ? 'Correct it, e.g. ' + st.odo : 'e.g. 84200'}"><button class="btn" style="width:auto;min-width:96px" data-act="setOdo">${st.hasOdo ? 'Update' : 'Save'}</button></div></div>`;
+  return `${back()}
+    <div class="stack6"><div class="eyebrow">Maintenance</div><h1>Maintenance</h1></div>
+    ${odoBox}
+    <div class="stack">
+    ${st.list
+      .map((i) => `<div class="item maint t-${i.tone}"><span class="badge sm b-${i.tone}" aria-hidden="true">${SYMBOL[i.tone]}</span><div class="stack6" style="flex:1;gap:4px">
+        <div class="item-name">${esc(i.name)}</div><div class="when fg-${i.tone}">${esc(i.when)}</div><div class="item-note">${esc(i.note)}</div>
+        ${i.last && !i.last.km ? `<div class="small muted">Never changed yet (original from the factory)</div>` : i.last ? `<div class="small muted">Last done ${esc(dayName(i.last.at))}${i.last.km ? ' at ' + i.last.km.toLocaleString() + ' km' : ''}</div>` : ''}
+        ${ui.doneAsk === i.id ? `<div class="row"><button class="btn" style="min-height:48px;font-size:18px" data-act="done" data-arg="${i.id}">Yes, done today</button><button class="btn quiet" style="min-height:48px;font-size:18px" data-act="doneCancel">Cancel</button></div>`
+          : `<button class="btn outline auto" data-act="doneAsk" data-arg="${i.id}">Mark as done</button>`}
+      </div></div>`)
+      .join('')}
+    </div>
+    <div class="small muted" style="font-size:16px">Based on Nissan's schedule for the 2017 Maxima. Check the owner's manual for anything not listed.</div>`;
 }
 
 async function modules() {
@@ -579,13 +694,6 @@ async function settingsScreen({ drives }) {
       <label class="setting"><span>Show all Bluetooth devices when pairing</span><input type="checkbox" data-set="showAllDevices" ${s.showAllDevices ? 'checked' : ''}></label>
     </div>
     ${s.adapterName ? '<button class="btn quiet" data-act="forget">Forget this adapter</button>' : ''}
-    <h2>Help service</h2>
-    <div class="table" style="padding:12px;gap:10px">
-      <div class="small muted">Where "What's wrong?" sends its questions. Fill in after the Cloudflare Worker is set up.</div>
-      <input class="input" data-set="workerUrl" value="${esc(s.workerUrl)}" placeholder="https://car-help.example.workers.dev" inputmode="url">
-      <input class="input" data-set="appToken" value="${esc(s.appToken)}" placeholder="App password" type="password">
-    </div>
-    ${s.practice ? `<button class="btn ${ui.confirmReset ? 'danger' : 'quiet'}" data-act="resetPractice">${ui.confirmReset ? 'Tap again to erase practice history' : 'Reset practice history'}</button>` : ''}
     <button class="btn outline" data-act="toggle" data-arg="showLog">${ui.showLog ? 'Hide adapter log' : 'Show adapter log'}</button>
     ${ui.showLog ? `<div class="log">${esc(car.log.slice(-120).join('\n')) || 'Empty'}</div>` : ''}
     <div class="small muted" style="text-align:center">Car health app v${VERSION}</div>`;
@@ -595,7 +703,15 @@ async function settingsScreen({ drives }) {
 async function start() {
   const s = store.settings();
   store.useDatabase(s.practice);
-  if (s.practice) await seedPracticeHistory();
+  if (s.practice) {
+    // New practice data came with new features: start the pretend history over once.
+    if (s.seedV !== 2) {
+      await store.clearAll();
+      store.saveSettings({ seedV: 2 });
+    }
+    await seedPracticeHistory();
+    seedPracticeMaint();
+  }
   await render();
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('./sw.js').catch(() => {});
   // Real car: reconnect quietly to the adapter used last time, if the browser allows it.
