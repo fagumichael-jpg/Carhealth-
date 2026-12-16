@@ -12,6 +12,8 @@ export const LEARN_MIN_DRIVES = 10;
 export const METRICS = {
   crankV: { label: 'Volts while starting', floor: 0.25, red: (v) => v < 9.6, unit: 'V', dp: 1 },
   restV: { label: 'Battery with engine off', floor: 0.15, red: (v) => v < 12.2, unit: 'V', dp: 2 },
+  crankSec: { label: 'Time to start (cranking)', floor: 0.3, red: (v) => v > 3, unit: 's', dp: 1, lowerIsBetter: true },
+  parkDrop: { label: 'Battery drop while parked', floor: 0.12, red: (v) => v > 0.8, unit: 'V', dp: 2, lowerIsBetter: true },
   idleV: { label: 'Volts at idle', floor: 0.3, red: (v) => v < 12.8 || v > 15.2, unit: 'V', dp: 1 },
   driveV: { label: 'Volts while driving', floor: 0.5, red: (v) => v < 12.4 || v > 15.2, unit: 'V', dp: 1 },
   warmupMin: { label: 'Minutes to warm up', floor: 1.5, red: (v) => v > 25, unit: 'min', dp: 1 },
@@ -25,6 +27,8 @@ export const METRICS = {
   idleMaf: { label: 'Air flow at idle', floor: 0.6, red: () => false, unit: 'g/s', dp: 1 },
   o2B1: { label: 'Front air-fuel sensor, bank 1', floor: 0.12, red: (v) => v <= 0, unit: '', dp: 2 },
   o2B2: { label: 'Front air-fuel sensor, bank 2', floor: 0.12, red: (v) => v <= 0, unit: '', dp: 2 },
+  evapRoom: { label: 'EVAP leak test score', floor: 0.12, red: (v) => v <= 0, unit: '', dp: 2 },
+  idleTiming: { label: 'Engine timing at idle', floor: 3, red: () => false, unit: '°', dp: 0 },
   catB1: { label: 'Catalytic converter, bank 1', floor: 0.12, red: (v) => v <= 0, unit: '', dp: 2 },
   catB2: { label: 'Catalytic converter, bank 2', floor: 0.12, red: (v) => v <= 0, unit: '', dp: 2 },
   misfireTotal: { label: 'Misfires on the drive', floor: 3, red: (v) => v > 30, unit: '', dp: 0, lowerIsBetter: true },
@@ -235,6 +239,12 @@ export function electricalParts(drives, scan) {
   part('Battery', 'Starting voltage and voltage with the car off', ['crankV'],
     (e) => `Dips to ${e[0].now.toFixed(1)} V when starting. Normal for this car.`,
     (e) => `Dips to ${e[0].now.toFixed(1)} V when starting, lower than it used to.`);
+  part('Starter motor', 'How long the engine cranks before it starts', ['crankSec'],
+    (e) => `Starts in about ${e[0].now.toFixed(1)} seconds. Normal for this car.`,
+    (e) => `Taking longer to start than it used to (${e[0].now.toFixed(1)} s). If the battery tests fine, the starter may be wearing out.`);
+  part('Battery drain while parked', 'Battery voltage when parked vs. at the next start', ['parkDrop'],
+    (e) => `Drops about ${e[0].now.toFixed(2)} V overnight. Normal.`,
+    (e) => `Losing more charge while parked than usual (${e[0].now.toFixed(2)} V). Something may be staying on: a trunk or glove box light, or a module that won't sleep.`);
   part('Alternator', 'Charging voltage at idle and while driving', ['idleV', 'driveV'],
     (e) => `Charging at ${e[0].now?.toFixed(1)} V idle. Normal.`,
     (e) => `Charging is outside its usual range (${e[0].now?.toFixed(1)} V idle). Have the alternator and belt checked.`);
@@ -244,7 +254,7 @@ export function electricalParts(drives, scan) {
   part('Mass air flow (MAF) sensor', 'Air flow at warm idle, with fuel trims', ['idleMaf', 'ltftB1', 'ltftB2'],
     () => 'Reading the same as always.',
     () => 'Reading differently than usual. Try cleaning it with MAF cleaner.');
-  part('Throttle body', 'Idle speed and how far it opens at idle', ['idleRpm', 'idleThrottle'],
+  part('Throttle body', 'Idle speed, how far it opens, and timing at idle', ['idleRpm', 'idleThrottle', 'idleTiming'],
     (e) => `Idles at about ${Math.round(e[0].now)} RPM, steady.`,
     () => 'Idle is drifting. Carbon buildup is common on this engine. A cleaning usually fixes it.');
   part('Coolant temperature sensor and thermostat', 'Warm-up time and running temperature', ['warmupMin', 'runTemp'],

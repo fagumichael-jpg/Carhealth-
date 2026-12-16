@@ -190,6 +190,21 @@ export class Obd {
     return out;
   }
 
+  // EVAP leak tests (MIDs 39-3D: cap-off, 0.090", 0.040", 0.020" leak and purge flow).
+  // Returns how much room the tightest test has before failing (0 = failing, 1 = lots), or null if not reported.
+  async readEvap() {
+    let room = null;
+    for (let mid = 0x39; mid <= 0x3d; mid++) {
+      const rows = await this.readMode6(mid);
+      for (const r of rows) {
+        if (!(r.max > r.min)) continue;
+        const m = Math.max(0, Math.min(1, Math.min(r.value - r.min, r.max - r.value) / ((r.max - r.min) / 2)));
+        room = room == null ? m : Math.min(room, m);
+      }
+    }
+    return room;
+  }
+
   // Front O2 / air-fuel sensor self-tests (monitor IDs 01 = bank 1, 05 = bank 2).
   // Returns how much room each has before failing, 0 (failing) to 1 (lots of room).
   async readO2Margins() {
@@ -209,12 +224,14 @@ export class Obd {
     const start = Date.now();
     let min = Infinity;
     let before = null;
+    let dipAt = null;
     let n = 0;
     while (Date.now() - start < timeoutMs) {
       const v = await this.elm.voltage().catch(() => null);
       if (v != null) {
         if (before == null) before = v;
         min = Math.min(min, v);
+        if (dipAt == null && v < before - 0.5) dipAt = Date.now();
         onTick && onTick(v);
       }
       // Only ask RPM every few samples so the voltage sampling stays fast.
@@ -222,7 +239,7 @@ export class Obd {
       n++;
       if (n % 6 === 0 || (v != null && min < before - 0.8 && v > min + 1)) {
         const rpm = await this.read('rpm').catch(() => null);
-        if (rpm && rpm > 400) return { crankV: min, restV: before };
+        if (rpm && rpm > 400) return { crankV: min, restV: before, crankSec: dipAt ? Math.round((Date.now() - dipAt) / 100) / 10 : null };
       }
       await sleep(40);
     }

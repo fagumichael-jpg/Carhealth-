@@ -303,6 +303,11 @@ export class SimTransport {
       // Sensor response tests: value sits comfortably inside its limits.
       return [['7E8', [0x46, ...rec(mid, 0x01, 0x0a, mid === 1 ? 610 : 590, 200, 1000), ...rec(mid, 0x02, 0x0a, mid === 1 ? 420 : 440, 100, 900)]]];
     }
+    if (mid >= 0x39 && mid <= 0x3c) {
+      // EVAP leak tests: lower is better, must stay under max. The 0.020" test is close to failing with the evap problem.
+      const tight = mid === 0x3c && this.scenarioKey === 'evap';
+      return [['7E8', [0x46, ...rec(mid, 0x01, 0x01, tight ? 960 : 300, 0, 1000)]]];
+    }
     if (mid === 0x21 || mid === 0x22) {
       // Catalyst efficiency test: higher is better, must stay above min.
       return [['7E8', [0x46, ...rec(mid, 0x80, 0x01, mid === 0x21 ? 412 : 398, 180, 0xffff)]]];

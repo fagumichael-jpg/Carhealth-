@@ -7,7 +7,7 @@ import { BleTransport } from './obd/transport-ble.js';
 import { SimTransport } from './obd/transport-sim.js';
 import * as store from './data/store.js';
 
-const CORE = ['rpm', 'speed', 'coolant', 'ltftB1', 'ltftB2', 'stftB1', 'stftB2', 'maf', 'throttle'];
+const CORE = ['rpm', 'speed', 'coolant', 'ltftB1', 'ltftB2', 'stftB1', 'stftB2', 'maf', 'throttle', 'timing'];
 
 class Car extends EventTarget {
   constructor() {
@@ -193,7 +193,7 @@ class Car extends EventTarget {
         this.emit('cranking', { waiting: true });
         const r = await obd.watchCranking({ onTick: (v) => ((this.live.volts = v), this.emit('live', this.live)) }).catch(() => null);
         if (!alive()) return;
-        if (r) this._startDrive({ crankV: r.crankV, restV: r.restV });
+        if (r) this._startDrive({ crankV: r.crankV, restV: r.restV, crankSec: r.crankSec });
         this.emit('cranking', { waiting: false, result: r });
       } else {
         this._startDrive({});
@@ -215,6 +215,8 @@ class Car extends EventTarget {
           d.misfires = (await obd.readMisfires().catch(() => null)) || d.misfires || null;
           d.o2 = { ...(d.o2 || {}), ...(await obd.readO2Margins().catch(() => ({}))) };
           d.catalyst = (await obd.readCatalyst().catch(() => null)) || d.catalyst || null;
+          const ev = await obd.readEvap().catch(() => null);
+          if (ev != null) d.evapRoom = ev;
           if (!alive()) return;
         }
         await sleep(this.extraKeys.length ? 150 : 600);
@@ -225,7 +227,7 @@ class Car extends EventTarget {
   }
 
   _startDrive(extra) {
-    this.drive = { startAt: Date.now(), samples: 0, idleV: [], driveV: [], warmTemps: [], ltft1: [], ltft2: [], idleRpm: [], idleThr: [], idleMaf: [], fuelG: 0, maxTemp: null, startTemp: null, warmAt: null, distanceKm: 0, lastAt: null, offSince: null, ...extra };
+    this.drive = { startAt: Date.now(), samples: 0, idleV: [], driveV: [], warmTemps: [], ltft1: [], ltft2: [], idleRpm: [], idleThr: [], idleMaf: [], idleTiming: [], fuelG: 0, maxTemp: null, startTemp: null, warmAt: null, distanceKm: 0, lastAt: null, offSince: null, ...extra };
   }
 
   _track(v) {
@@ -269,11 +271,13 @@ class Car extends EventTarget {
       if (v.speed < 1 && v.rpm > 400) {
         d.idleRpm.push(v.rpm);
         if (v.maf != null) d.idleMaf.push(v.maf);
+        if (v.timing != null) d.idleTiming.push(v.timing);
       }
     }
     // Engine off for 10 seconds = drive over.
     if (!v.rpm) {
       d.offSince = d.offSince || now;
+      if (v.volts != null) d.offV = v.volts; // battery right after the engine stops
       if (now - d.offSince > 10000) this._finishDrive();
     } else d.offSince = null;
   }
@@ -290,6 +294,10 @@ class Car extends EventTarget {
     const o2 = d.o2 || {};
     const room = (r) => (r && r.max > r.min ? Math.max(0, Math.min(1, Math.min(r.value - r.min, r.max - r.value) / ((r.max - r.min) / 2))) : null);
     const cat = (b) => room((d.catalyst || []).find((c) => c.bank === b));
+    // Battery drain while parked: voltage when the car was last turned off vs. before this start.
+    const prev = await store.latest('drives').catch(() => null);
+    const parkedH = prev ? (d.startAt - prev.at) / 3600000 : 0;
+    const parkDrop = prev && prev.offV != null && d.restV != null && parkedH >= 4 ? Math.round((prev.offV - d.restV) * 100) / 100 : null;
     const liters = d.fuelG / 745; // gasoline: about 745 g per litre
     const summary = {
       startAt: d.startAt,
@@ -309,6 +317,12 @@ class Car extends EventTarget {
       idleMaf: med(d.idleMaf),
       o2B1: o2.o2B1 ?? null,
       o2B2: o2.o2B2 ?? null,
+      crankSec: d.crankSec ?? null,
+      offV: d.offV ?? null,
+      parkDrop,
+      parkedH: parkDrop != null ? Math.round(parkedH) : null,
+      idleTiming: med(d.idleTiming),
+      evapRoom: d.evapRoom ?? null,
       catB1: cat(1),
       catB2: cat(2),
       fuelL: Math.round(liters * 100) / 100,

@@ -11,7 +11,7 @@ import { SCENARIOS } from './obd/transport-sim.js';
 import { bleSupported } from './obd/transport-ble.js';
 import { esc, ICON, SYMBOL, COLOR, FG, back, temp, tempUnit, toTemp, speed, dist, speedUnit, toSpeed, dayName, when, lineChart, barChart, carMap } from './ui/util.js';
 
-export const VERSION = '1.2.0';
+export const VERSION = '1.3.0';
 const app = document.getElementById('app');
 const ui = {}; // per-screen state (open sections etc.)
 
@@ -322,12 +322,13 @@ function learnCard(learn) {
 }
 
 const NORMAL_GROUPS = [
-  ['Battery and charging', ['crankV', 'restV', 'idleV', 'driveV']],
+  ['Battery, starter and charging', ['crankV', 'crankSec', 'restV', 'parkDrop', 'idleV', 'driveV']],
+  ['Fuel vapor (EVAP) system', ['evapRoom']],
   ['Cooling', ['warmupMin', 'runTemp']],
   ['Fuel mixture', ['ltftB1', 'ltftB2']],
   ['Misfires', ['misfireTotal']],
   ['Sensors and self-tests', ['o2B1', 'o2B2', 'catB1', 'catB2']],
-  ['Idle and air flow', ['idleRpm', 'idleThrottle', 'idleMaf']],
+  ['Idle and air flow', ['idleRpm', 'idleThrottle', 'idleMaf', 'idleTiming']],
   ['Gas use', ['economy']],
 ];
 
@@ -430,7 +431,17 @@ function causesBox(code, fixes) {
     <div class="small muted">After a fix, clear the codes and drive for a few days. If the light comes back, tap "No" and the list moves to the next one. How to check each one is under Possible fixes.</div></div>`;
 }
 
-async function engine({ scan, scans }) {
+function evapScore(drives) {
+  const e = evaluate(drives, 'evapRoom');
+  if (e.series.length < 2) return '';
+  const w = e.now <= 0.05 ? 'Right at the edge of failing' : e.now < 0.25 ? 'Close to failing' : 'Passing with room to spare';
+  return `<div class="affects"><div class="label">Leak test score over time</div>
+    <div class="body" style="font-size:18px"><b class="fg-${e.now < 0.25 ? 'yellow' : 'green'}">${w}.</b> Higher is better. If a fix works, this climbs back into the green band after the next overnight test.</div>
+    ${lineChart({ points: e.series.map((p) => ({ at: p.at, v: p.v * 100 })), band: e.band && { lo: e.band.lo * 100, hi: Math.min(100, e.band.hi * 100) }, min: 0, max: 100, fmt: (v) => Math.round(v) + '%', unitLabel: 'Room before the test fails', label: 'EVAP leak test score over time' })}</div>`;
+}
+
+async function engine({ scan, scans, drives }) {
+  ui._drives = drives;
   if (!scan) {
     return `${back()}<h1>Engine light</h1><div class="body">No check yet. Plug in the adapter, turn the key to ON, and tap the button.</div>
       <button class="big-btn" data-act="check">${ICON.search} Check my car</button>`;
@@ -486,6 +497,7 @@ async function engine({ scan, scans }) {
             .map((e) => `<div class="affect"><span class="badge xs ${e.ok ? 'b-green' : 'b-yellow'}" aria-hidden="true">${e.ok ? '✓' : '!'}</span><div><b>${esc(e.name)}</b> <span class="muted">${esc(e.note)}</span></div></div>`)
             .join('')}</div>` : ''}
           ${kind ? `<div class="muted small">${esc(kind)}</div>` : ''}
+          ${/^P04(4|5)/.test(c.code) ? evapScore(ui._drives || []) : ''}
           <div class="history-line"><span>${esc(since + driven)}. ${newer ? '<b class="fg-yellow">New codes since then.</b>' : '<b class="fg-green">Steady, not getting worse.</b>'}</span></div>
         </div>
       </div>
@@ -1011,9 +1023,9 @@ async function start() {
   store.useDatabase(s.practice);
   if (s.practice) {
     // New practice data came with new features: start the pretend history over once.
-    if (s.seedV !== 4) {
+    if (s.seedV !== 5) {
       await store.clearAll();
-      store.saveSettings({ seedV: 4 });
+      store.saveSettings({ seedV: 5 });
     }
     await seedPracticeHistory();
     seedPracticeMaint();
