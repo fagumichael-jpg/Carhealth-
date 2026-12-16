@@ -1,5 +1,5 @@
 // Keeps the app working with no signal (in a parking lot, say). Bump VERSION to push an update.
-const VERSION = 'v0.3.0';
+const VERSION = 'v1.0.0';
 const FILES = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'fonts/atkinson-400.woff2', 'fonts/atkinson-700.woff2',

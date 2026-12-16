@@ -67,7 +67,17 @@ export class BleTransport {
   async connect() {
     if (!this.device) await this.pick();
     this.device.addEventListener('gattserverdisconnected', () => this.discCb());
-    const server = await this.device.gatt.connect();
+    // Android sometimes fails the first connect right after picking. Try a few times.
+    let server;
+    for (let i = 0; ; i++) {
+      try {
+        server = await this.device.gatt.connect();
+        break;
+      } catch (e) {
+        if (i >= 2) throw new Error("Couldn't reach the adapter. Make sure it's plugged in and the car is on, then try again.");
+        await new Promise((r) => setTimeout(r, 800));
+      }
+    }
     let services = [];
     try {
       services = await server.getPrimaryServices();
@@ -78,6 +88,12 @@ export class BleTransport {
         } catch {}
       }
     }
+    // Try the known adapter services first (OBDLink CX: FFF0 with FFF1 notify / FFF2 write).
+    const rank = (svc) => {
+      const i = KNOWN_SERVICES.indexOf(svc.uuid);
+      return i < 0 ? 99 : i;
+    };
+    services.sort((a, b) => rank(a) - rank(b));
     for (const svc of services) {
       let chars = [];
       try {
@@ -85,8 +101,8 @@ export class BleTransport {
       } catch {
         continue;
       }
-      const rx = chars.find((c) => c.properties.notify || c.properties.indicate);
-      const tx = chars.find((c) => c.properties.write || c.properties.writeWithoutResponse);
+      const rx = chars.find((c) => c.uuid === uuid16('fff1')) || chars.find((c) => c.properties.notify || c.properties.indicate);
+      const tx = chars.find((c) => c.uuid === uuid16('fff2')) || chars.find((c) => c.properties.write || c.properties.writeWithoutResponse);
       if (rx && tx) {
         this.rx = rx;
         this.tx = tx;
@@ -106,10 +122,11 @@ export class BleTransport {
     // Send in 20-byte pieces: the safe size for every BLE adapter.
     for (let i = 0; i < bytes.length; i += 20) {
       const chunk = bytes.slice(i, i + 20);
-      if (this.tx.properties.writeWithoutResponse && this.tx.writeValueWithoutResponse) {
-        await this.tx.writeValueWithoutResponse(chunk);
-      } else if (this.tx.writeValueWithResponse) {
+      // Prefer writes that wait for the adapter to say "got it" (the OBDLink CX asks for this).
+      if (this.tx.properties.write && this.tx.writeValueWithResponse) {
         await this.tx.writeValueWithResponse(chunk);
+      } else if (this.tx.writeValueWithoutResponse) {
+        await this.tx.writeValueWithoutResponse(chunk);
       } else {
         await this.tx.writeValue(chunk);
       }

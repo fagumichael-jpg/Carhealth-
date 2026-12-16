@@ -10,7 +10,7 @@ import { SCENARIOS } from './obd/transport-sim.js';
 import { bleSupported } from './obd/transport-ble.js';
 import { esc, ICON, SYMBOL, COLOR, FG, back, temp, tempUnit, toTemp, speed, dist, speedUnit, toSpeed, dayName, when, lineChart, barChart, carMap } from './ui/util.js';
 
-export const VERSION = '0.1.0';
+export const VERSION = '1.0.0';
 const app = document.getElementById('app');
 const ui = {}; // per-screen state (open sections etc.)
 
@@ -731,7 +731,12 @@ async function settingsScreen({ drives }) {
 
 // ---------------- start ----------------
 async function start() {
-  const s = store.settings();
+  let s = store.settings();
+  // The adapter has arrived: switch everyone to the real car once. Practice mode stays in Settings.
+  if (!s.realV) {
+    store.saveSettings({ practice: false, realV: 1 });
+    s = store.settings();
+  }
   store.useDatabase(s.practice);
   if (s.practice) {
     // New practice data came with new features: start the pretend history over once.

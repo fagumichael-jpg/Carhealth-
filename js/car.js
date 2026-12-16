@@ -62,12 +62,25 @@ class Car extends EventTarget {
             return false;
           }
           const d = await t.pick();
+          t._picked = true;
           store.saveSettings({ adapterId: d.id, adapterName: d.name });
         }
         this.transport = t;
       }
       this.transport.onDisconnect(() => this._lost());
-      await this.transport.connect();
+      try {
+        await this.transport.connect();
+      } catch (e) {
+        // A remembered adapter that won't answer: show the Bluetooth list once more.
+        if (s.practice || silent || !(this.transport instanceof BleTransport) || this.transport._picked) throw e;
+        const t = new BleTransport({ showAll: s.showAllDevices });
+        const d = await t.pick();
+        t._picked = true;
+        store.saveSettings({ adapterId: d.id, adapterName: d.name });
+        this.transport = t;
+        this.transport.onDisconnect(() => this._lost());
+        await this.transport.connect();
+      }
       const elm = new Elm327(this.transport, { log: (l) => this._log(l) });
       await elm.init();
       this.obd = new Obd(elm);

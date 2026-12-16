@@ -99,7 +99,7 @@ export async function clearAll() {
 
 // ---- settings (small, so localStorage is fine) ----
 const DEFAULTS = {
-  practice: true,
+  practice: false,
   scenario: 'evap',
   units: 'metric',
   adapterId: null,
