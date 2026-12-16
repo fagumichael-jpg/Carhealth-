@@ -26,10 +26,14 @@ export async function seedPracticeHistory() {
       const cold = k === 0;
       const ambient = 4 - i * 0.12 + noise(3);
       const mis3 = r() < 0.15 ? 1 : 0;
+      const dur = Math.round(15 + r() * 30);
+      const trace = fakeTrace(dur, cold, r);
+      const km = Math.round(trace.reduce((a, p) => a + (p.speed * 10) / 3600, 0));
       await store.add('drives', {
         at,
-        durationMin: Math.round(15 + r() * 30),
-        distanceKm: Math.round(8 + r() * 30),
+        durationMin: dur,
+        distanceKm: km,
+        trace,
         ambient: Math.round(ambient),
         crankV: +crank.toFixed(2),
         restV: +(12.55 - (i > 21 ? (i - 21) * 0.006 : 0) + noise(0.05)).toFixed(2),
@@ -46,6 +50,8 @@ export async function seedPracticeHistory() {
         idleMaf: +(3.4 + noise(0.15)).toFixed(2),
         o2B1: +(0.78 + noise(0.04)).toFixed(2),
         o2B2: +(0.74 + noise(0.04)).toFixed(2),
+        catB1: +(0.62 + noise(0.04)).toFixed(2),
+        catB2: +(0.58 + noise(0.04)).toFixed(2),
         economy: +(11.4 + noise(0.7) + (ambient < 0 ? 0.6 : 0)).toFixed(1),
         misfires: [1, 2, 3, 4, 5, 6].map((c) => ({ cyl: c, last: c === 3 ? mis3 : 0 })),
         practice: true,
@@ -63,10 +69,28 @@ export async function seedPracticeHistory() {
     pending: [],
     permanent: [{ code: 'P0456', module: 'Engine', ecu: '7E8' }],
     mil: true,
+    monitors: ['misfire', 'fuel', 'components', 'catalyst', 'evap', 'o2', 'o2Heater', 'egr'].map((id) => ({ id, done: id !== 'evap' })),
     freeze: ff,
     distMil: 0,
     timeMil: 0,
     practice: true,
   });
   return true;
+}
+
+// A believable drive: some town stop-and-go, a stretch of highway, the engine warming up.
+function fakeTrace(mins, cold, r) {
+  const out = [];
+  let speed = 0, temp = cold ? 5 : 70;
+  const n = Math.round((mins * 60) / 10);
+  for (let i = 0; i < n; i++) {
+    const phase = i / n;
+    const target = phase < 0.08 || phase > 0.93 ? 0 : phase > 0.35 && phase < 0.7 ? 100 : (i % 18 < 4 ? 0 : 50);
+    speed += (target - speed) * 0.35 + (r() - 0.5) * 6;
+    speed = Math.max(0, Math.min(125, speed));
+    temp = Math.min(91 + (r() - 0.5) * 2, temp + (temp < 80 ? 2.2 : 0.4));
+    const rpm = speed < 2 ? 680 + r() * 40 : 1100 + speed * 15 + (r() - 0.5) * 300;
+    out.push({ t: i * 10, rpm: Math.round(rpm), speed: Math.round(speed), coolant: Math.round(temp), throttle: Math.round(speed < 2 ? 15 : 18 + speed * 0.12 + r() * 8) });
+  }
+  return out;
 }

@@ -68,7 +68,7 @@ export async function add(store, obj) {
 // survives a phone change and can be seen from another phone. Fails quietly when offline.
 function backup(kind, item) {
   const s = settings();
-  if (s.practice || !s.workerUrl || !s.appToken) return;
+  if (s.practice || !s.workerUrl) return;
   fetch(s.workerUrl.replace(/\/$/, '') + '/history', {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: 'Bearer ' + s.appToken },

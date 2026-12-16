@@ -128,6 +128,13 @@ class Car extends EventTarget {
     try {
       if (navigator.wakeLock) this.wake = await navigator.wakeLock.request('screen');
     } catch {}
+    // The screen lock is dropped when the app is hidden; take it back when it's shown again.
+    if (!this._wakeHooked) {
+      this._wakeHooked = true;
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && this.state === 'connected') this._keepAwake();
+      });
+    }
   }
 
   // ---------- full scan ----------
@@ -157,7 +164,7 @@ class Car extends EventTarget {
         if (vin) store.saveSettings({ vin });
       }
       onStep('Saving to history', 5);
-      const scan = { stored, pending, permanent, mil: !!status.mil, freeze, distMil, timeMil, distClear, misfires, catalyst, volts, vin, practice: this.practice };
+      const scan = { stored, pending, permanent, mil: !!status.mil, monitors: status.monitors || null, freeze, distMil, timeMil, distClear, misfires, catalyst, volts, vin, practice: this.practice };
       scan.id = await store.add('scans', scan);
       scan.at = Date.now();
       this.emit('scan', scan);
@@ -201,6 +208,15 @@ class Car extends EventTarget {
         this.emit('live', vals);
         this._track(vals);
         if (this.recording) this.recording.samples.push(vals);
+        // Every 5 minutes once warm, read the car's own self-test results (Mode 6) while the engine runs.
+        const d = this.drive;
+        if (d && d.warmAt && vals.rpm > 400 && Date.now() - (d.m6At || 0) > 300000) {
+          d.m6At = Date.now();
+          d.misfires = (await obd.readMisfires().catch(() => null)) || d.misfires || null;
+          d.o2 = { ...(d.o2 || {}), ...(await obd.readO2Margins().catch(() => ({}))) };
+          d.catalyst = (await obd.readCatalyst().catch(() => null)) || d.catalyst || null;
+          if (!alive()) return;
+        }
         await sleep(this.extraKeys.length ? 150 : 600);
       }
     } catch (e) {
@@ -227,6 +243,12 @@ class Car extends EventTarget {
     }
     d.lastAt = now;
     d.samples++;
+    // A light trace for the trip chart: one point every 10 seconds.
+    if (!d.traceAt || now - d.traceAt >= 10000) {
+      d.traceAt = now;
+      (d.trace ||= []).push({ t: Math.round((now - d.startAt) / 1000), rpm: v.rpm ?? null, speed: v.speed ?? null, coolant: v.coolant ?? null, throttle: v.throttle ?? null });
+      if (d.trace.length > 1080) d.trace = d.trace.filter((_, i) => i % 2 === 0);
+    }
     if (v.coolant != null) {
       if (d.startTemp == null) d.startTemp = v.coolant;
       d.maxTemp = Math.max(d.maxTemp ?? -99, v.coolant);
@@ -263,12 +285,11 @@ class Car extends EventTarget {
     const mins = (Date.now() - d.startAt) / 60000;
     if (mins < 2 && d.crankV == null) return null;
     const med = (a) => (a.length ? [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)] : null);
-    let misfires = null;
-    let o2 = {};
-    if (this.obd && this.state === 'connected') {
-      misfires = await this.obd.readMisfires().catch(() => null);
-      o2 = await this.obd.readO2Margins().catch(() => ({}));
-    }
+    // Self-test results were read during the drive (the computer may not answer once the key is off).
+    const misfires = d.misfires || null;
+    const o2 = d.o2 || {};
+    const room = (r) => (r && r.max > r.min ? Math.max(0, Math.min(1, Math.min(r.value - r.min, r.max - r.value) / ((r.max - r.min) / 2))) : null);
+    const cat = (b) => room((d.catalyst || []).find((c) => c.bank === b));
     const liters = d.fuelG / 745; // gasoline: about 745 g per litre
     const summary = {
       startAt: d.startAt,
@@ -288,10 +309,13 @@ class Car extends EventTarget {
       idleMaf: med(d.idleMaf),
       o2B1: o2.o2B1 ?? null,
       o2B2: o2.o2B2 ?? null,
+      catB1: cat(1),
+      catB2: cat(2),
       fuelL: Math.round(liters * 100) / 100,
       economy: d.distanceKm >= 1 ? Math.round((liters / d.distanceKm) * 1000) / 10 : null,
       misfires,
       misfireTotal: misfires ? misfires.reduce((s, c) => s + (c.last || 0), 0) : null,
+      trace: d.trace || [],
       practice: this.practice,
     };
     await store.add('drives', summary);

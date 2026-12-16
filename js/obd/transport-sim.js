@@ -203,7 +203,7 @@ export class SimTransport {
     switch (pid) {
       case 0x01: {
         const n = this.stored.length;
-        return [(this.mil ? 0x80 : 0) | n, 0x07, 0xe5, 0x00];
+        return [(this.mil ? 0x80 : 0) | n, 0x07, 0xe5, this.scenarioKey === 'evap' ? 0x04 : 0x00];
       }
       case 0x04: return [Math.round((src.load * 255) / 100)];
       case 0x05: return [Math.round(src.coolant + 40)];

@@ -3,12 +3,15 @@ main = "src/index.js"
 compatibility_date = "2026-12-01"
 compatibility_flags = ["nodejs_compat"]
 
+# Only the app's own website may use this helper.
+[vars]
+ALLOWED_ORIGIN = "https://fagumichael-jpg.github.io"
+DAILY_LIMIT = "40"   # most Claude answers per day, to keep the cost small
+
 # Saved scan and drive summaries, so history survives a phone change.
-# Create it with:  npx wrangler kv namespace create HISTORY   then paste the id here.
+# Wrangler creates this storage automatically on the first deploy.
 [[kv_namespaces]]
 binding = "HISTORY"
-id = "PASTE_KV_ID_HERE"
 
-# Secrets (never put these in this file):
-#   npx wrangler secret put ANTHROPIC_API_KEY
-#   npx wrangler secret put APP_TOKEN        (any long password; type the same one in the app's Settings)
+# The Anthropic key is a secret, set by the GitHub deploy from the repository's secrets.
+# It is never stored in this file.

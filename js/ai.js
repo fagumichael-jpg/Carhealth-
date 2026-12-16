@@ -20,7 +20,7 @@ export async function buildContext() {
     car: '2017 Nissan Maxima, 3.5L VQ35DE V6, CVT',
     scannedAt: scan ? new Date(scan.at).toISOString() : null,
     engineLightOn: scan ? scan.mil : null,
-    codes: codes.map((c) => ({ code: c.code, kinds: c.kinds, module: c.module, meaning: describe(c.code).title, firstSeen: new Date(firstSeen[c.code]).toISOString().slice(0, 10), alreadyTriedNoHelp: Object.keys(triedFor(c.code)) })),
+    codes: codes.map((c) => ({ code: c.code, kinds: c.kinds, module: c.module, meaning: describe(c.code).title, firstSeen: new Date(firstSeen[c.code]).toISOString().slice(0, 10), alreadyTriedNoHelp: Object.entries(triedFor(c.code)).filter(([, v]) => !v.fixed).map(([k]) => k), ownerSaysFixedBy: Object.entries(triedFor(c.code)).filter(([, v]) => v.fixed).map(([k]) => k) })),
     freezeFrame: scan?.freeze || null,
     distanceWithLightOnKm: scan?.distMil ?? null,
     misfiresLastDrive: scan?.misfires || null,

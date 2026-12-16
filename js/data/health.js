@@ -25,6 +25,8 @@ export const METRICS = {
   idleMaf: { label: 'Air flow at idle', floor: 0.6, red: () => false, unit: 'g/s', dp: 1 },
   o2B1: { label: 'Front air-fuel sensor, bank 1', floor: 0.12, red: (v) => v <= 0, unit: '', dp: 2 },
   o2B2: { label: 'Front air-fuel sensor, bank 2', floor: 0.12, red: (v) => v <= 0, unit: '', dp: 2 },
+  catB1: { label: 'Catalytic converter, bank 1', floor: 0.12, red: (v) => v <= 0, unit: '', dp: 2 },
+  catB2: { label: 'Catalytic converter, bank 2', floor: 0.12, red: (v) => v <= 0, unit: '', dp: 2 },
   misfireTotal: { label: 'Misfires on the drive', floor: 3, red: (v) => v > 30, unit: '', dp: 0, lowerIsBetter: true },
 };
 

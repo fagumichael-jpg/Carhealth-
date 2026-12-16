@@ -2,7 +2,7 @@ import { car } from './car.js';
 import * as store from './data/store.js';
 import { seedPracticeHistory } from './data/practice-seed.js';
 import { describe, TAGS } from './data/codes.js';
-import { engineCard, batteryStatus, coolingStatus, fuelStatus, overall, uniqueCodes, learningState, METRICS, economyStatus, batteryStrength, electricalParts } from './data/health.js';
+import { evaluate, engineCard, batteryStatus, coolingStatus, fuelStatus, overall, uniqueCodes, learningState, METRICS, economyStatus, batteryStrength, electricalParts } from './data/health.js';
 import { maintStatus, maintCard, setOdometer, markDone, seedPracticeMaint } from './data/maintenance.js';
 import { askForHelp } from './ai.js';
 import { rankCauses, markTried, undoTried } from './data/tried.js';
@@ -11,7 +11,7 @@ import { SCENARIOS } from './obd/transport-sim.js';
 import { bleSupported } from './obd/transport-ble.js';
 import { esc, ICON, SYMBOL, COLOR, FG, back, temp, tempUnit, toTemp, speed, dist, speedUnit, toSpeed, dayName, when, lineChart, barChart, carMap } from './ui/util.js';
 
-export const VERSION = '1.1.0';
+export const VERSION = '1.2.0';
 const app = document.getElementById('app');
 const ui = {}; // per-screen state (open sections etc.)
 
@@ -22,14 +22,14 @@ async function load() {
 }
 
 // ---------------- shell ----------------
-const ROUTES = { '': home, engine, battery, cooling, fuel, modules, help, live, settings: settingsScreen, history, economy, maintenance };
+const ROUTES = { '': home, normal, trips, trip, selftests, engine, battery, cooling, fuel, modules, help, live, settings: settingsScreen, history, economy, maintenance };
 
 async function render() {
   const name = location.hash.replace(/^#\/?/, '').split('?')[0];
   const screen = ROUTES[name] || home;
   car.extraKeys = name === 'live' ? ['load', 'maf', 'timing', 'o2B1S1', 'o2B2S1', 'ecuVolts', 'fuel', 'iat'] : [];
   const html = await screen(await load());
-  app.innerHTML = (store.settings().practice ? '<div class="practice-banner"><span class="dot" style="background:#9b7bff"></span>Practice mode · pretend car</div>' : '') + html;
+  app.innerHTML = (store.settings().practice ? '<div class="practice-banner"><span class="dot" style="background:#9b7bff"></span>Practice mode · pretend car</div>' : '') + html + tabBar(name);
   if (render.scrollTop) window.scrollTo(0, 0);
   render.scrollTop = false;
 }
@@ -167,6 +167,16 @@ const ACTIONS = {
     if (f) markTried(code, f.name);
     render();
   },
+  tripKey: (k) => ((ui.tripKey = k), render()),
+  fixed: (arg) => {
+    const [code, i] = arg.split('|');
+    const f = (describe(code).fixes || [])[+i];
+    if (f) {
+      markTried(code, f.name, true);
+      addNote(`Fixed ${code} by doing: ${f.name}`);
+    }
+    render();
+  },
   untried: (arg) => {
     const [code, i] = arg.split('|');
     const f = (describe(code).fixes || [])[+i];
@@ -276,6 +286,8 @@ const SYS_ICON = {
   fuel: '<path d="M27 6L13 27h10l-3 15 15-22H25z"/>',
   economy: '<path d="M10 40V10a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v30"/><path d="M7 40h26"/><rect x="14" y="12" width="12" height="9" rx="1"/><path d="M30 18h4a3 3 0 0 1 3 3v12a2.5 2.5 0 0 0 5 0V17l-5-5"/>',
   maint: '<path d="M30 8a9 9 0 0 0-8.5 12L8 33.5a3.5 3.5 0 0 0 5 5L26.5 25A9 9 0 0 0 39 15l-5.5 5.5-5-1-1-5z"/>',
+  trips: '<path d="M8 38c6 0 6-10 12-10s6 10 12 10 6-12 8-20"/><circle cx="40" cy="12" r="4"/>',
+  normal: '<path d="M6 38h36"/><path d="M6 30c8-12 12-12 18-4s10 6 18-10"/><path d="M6 20h36" stroke-dasharray="3 4"/>',
   other: '<circle cx="24" cy="24" r="13"/><path d="M9 14a19 19 0 0 0 0 20M39 14a19 19 0 0 1 0 20"/><path d="M24 17v9M24 31v.5"/>',
 };
 const sysIcon = (id, tone) => `<svg width="30" height="30" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">${SYS_ICON[id] || SYS_ICON.other}</svg>`;
@@ -289,14 +301,76 @@ function card(c, href, span) {
     <div class="more">See details <span aria-hidden="true">›</span></div></a>`;
 }
 
+// "Still learning" panel: what the app is doing in the first two weeks, and what to do each drive.
+function learnCard(learn) {
+  const dayPct = Math.min(100, Math.round((Math.max(0, learn.day) / learn.of) * 100));
+  const drvPct = Math.min(100, Math.round((learn.drives / 10) * 100));
+  return `<section class="card learn">
+    <div class="row" style="gap:12px"><span class="learn-icon" aria-hidden="true">${sysIcon('maint', 'gray').replace('currentColor', '#000')}</span><h2 style="font-size:23px">Learning your car's normal</h2></div>
+    <div class="body">For the first 2 weeks the app learns what's normal for <b>this</b> Maxima. After that it warns you when something starts to drift, before the engine light comes on.</div>
+    <div class="prog"><div class="row" style="justify-content:space-between"><span>Days</span><b>${Math.max(0, learn.day)} of ${learn.of}</b></div><div class="bar"><div style="width:${dayPct}%"></div></div></div>
+    <div class="prog"><div class="row" style="justify-content:space-between"><span>Drives recorded</span><b>${learn.drives} of 10</b></div><div class="bar"><div style="width:${drvPct}%"></div></div></div>
+    <div class="label-sm">Every time you drive</div>
+    <div class="steps-sm">
+      <div class="row"><span class="num">1</span><span>Leave the adapter plugged in.</span></div>
+      <div class="row"><span class="num">2</span><span>Open the app <b>before</b> you start the car, and tap <b>Check my car</b>. That lets it test the battery as the engine starts.</span></div>
+      <div class="row"><span class="num">3</span><span>Keep the app open on the screen while you drive. A phone holder helps.</span></div>
+      <div class="row"><span class="num">4</span><span>Park and turn the car off. The drive saves by itself.</span></div>
+    </div>
+    <a class="more" href="#/normal">See what it has learned so far ›</a>
+  </section>`;
+}
+
+const NORMAL_GROUPS = [
+  ['Battery and charging', ['crankV', 'restV', 'idleV', 'driveV']],
+  ['Cooling', ['warmupMin', 'runTemp']],
+  ['Fuel mixture', ['ltftB1', 'ltftB2']],
+  ['Misfires', ['misfireTotal']],
+  ['Sensors and self-tests', ['o2B1', 'o2B2', 'catB1', 'catB2']],
+  ['Idle and air flow', ['idleRpm', 'idleThrottle', 'idleMaf']],
+  ['Gas use', ['economy']],
+];
+
+// Every measurement the app learns, with this car's normal band and how it's doing now.
+async function normal({ drives }) {
+  const learn = learningState(drives);
+  const fmt = (k, v) => (v == null ? '–' : (METRICS[k].unit === '' && METRICS[k].dp === 2 ? Math.round(v * 100) + '% room' : v.toFixed(METRICS[k].dp) + ' ' + METRICS[k].unit));
+  const word = { green: 'Normal', yellow: 'Drifting', red: 'Out of range', gray: 'Not enough data' };
+  return `${back()}
+    <div class="stack6"><div class="eyebrow">Early warning</div><h1>Your car's normal</h1>
+      <div class="muted" style="font-size:17px">${learn.done ? `Learned from ${learn.drives} drives. The green band is normal for this car.` : `Still learning: day ${Math.max(0, learn.day)} of ${learn.of}, ${learn.drives} drives so far. Bands appear once there's enough data.`}</div></div>
+    ${NORMAL_GROUPS.map(([title, keys]) => `<div class="stack"><h2>${esc(title)}</h2>${keys
+      .map((k) => {
+        const e = evaluate(drives, k);
+        const lo = e.band ? e.band.lo : null, hi = e.band ? e.band.hi : null;
+        const vals = e.series.map((p) => p.v);
+        const min = Math.min(...vals, lo ?? Infinity), max = Math.max(...vals, hi ?? -Infinity);
+        const pad = (max - min) * 0.25 || 1;
+        return `<div class="card normal-item t-${e.tone}">
+          <div class="row" style="justify-content:space-between;align-items:baseline;gap:8px"><b style="font-size:19px">${esc(METRICS[k].label)}</b><span class="chip">${SYMBOL[e.tone]} ${word[e.tone]}</span></div>
+          <div class="small muted">Lately ${esc(fmt(k, e.now))}${e.band ? ` · normal ${esc(fmt(k, lo))} to ${esc(fmt(k, hi))}` : ''}</div>
+          ${e.series.length >= 2 ? lineChart({ points: e.series, band: e.band, min: min - pad, max: max + pad, fmt: (v) => (METRICS[k].dp === 2 ? v.toFixed(2) : v.toFixed(METRICS[k].dp)), label: METRICS[k].label + ' over time' }) : '<div class="muted small">Needs a few drives.</div>'}
+        </div>`;
+      })
+      .join('')}</div>`).join('')}
+    <div class="small muted">The phone only records while the app is open and connected. Everything stays on this phone for now.</div>`;
+}
+
 async function home({ scan, drives }) {
   const cards = [engineCard(scan), batteryStatus(drives), coolingStatus(drives), fuelStatus(drives, scan)];
   const o = overall(cards);
   const eco = economyStatus(drives);
   const mc = maintCard(drives);
+  const ms = maintStatus(drives);
   const learn = learningState(drives);
+  const last = [...drives].reverse().find((d) => d.distanceKm >= 1);
+  const due = ms.list.filter((i) => i.tone === 'red' || i.tone === 'yellow').length;
   return `
-  <header class="topbar"><img src="icons/icon-192.png" alt="" width="40" height="40"><div><div class="car-name">2017 Nissan Maxima</div><div class="small muted">Car Health</div></div></header>
+  <header class="topbar2">
+    <div><div class="car-name">2017 Nissan Maxima</div>
+    <a class="odo-line" href="#/maintenance">${ms.odo ? `${ms.odo.toLocaleString()} km` : 'Add odometer'} <span>· Update ›</span></a></div>
+    <img src="icons/icon-192.png" alt="" width="44" height="44">
+  </header>
   <section class="hero t-${o.tone}">
     <div class="row" style="align-items:flex-start"><span class="hero-dot" aria-hidden="true">${SYMBOL[o.tone]}</span>
       <div class="stack6"><h1>${esc(o.headline)}</h1><div class="hero-sub">${esc(o.sub)}</div></div></div>
@@ -304,16 +378,34 @@ async function home({ scan, drives }) {
     ${statusLine(scan)}
   </section>
   ${car.state === 'connected' && car.drive && car.drive.crankV == null && !car.live.rpm ? '<div class="status-line muted">Start the engine now to test the battery.</div>' : ''}
-  <div class="grid2 maint-row">${card(mc, '#/maintenance', true)}</div>
-  <h2 class="section">Your car's systems</h2>
-  <div class="grid2">
-    ${card(cards[0], '#/engine')}${card(cards[1], '#/battery')}${card(cards[2], '#/cooling')}${card(cards[3], '#/fuel')}
-    ${card(eco, '#/economy')}
-    ${card({ id: 'other', tone: 'gray', title: 'Brakes and airbags', word: 'Not checked yet', reason: 'ABS, SRS and CVT need Nissan-specific requests. Coming later.' }, '#/modules')}
+  ${car.state === 'connected' && car.drive ? '<div class="drive-banner"><span class="rec-dot"></span><div><b>Recording this drive.</b><br>Keep the app open on the screen until you park and turn the car off.</div></div>' : ''}
+  <h2 class="section">Your car</h2>
+  <div class="grid2">${card(cards[0], '#/engine')}${card(cards[1], '#/battery')}</div>
+  <div class="rows">
+    ${rowItem(cards[2], '#/cooling')}
+    ${rowItem(cards[3], '#/fuel')}
+    ${rowItem(eco, '#/economy')}
   </div>
-  ${!learn.done && drives.length ? `<div class="status-line muted small">Learning what's normal for this car: day ${learn.day} of ${learn.of}</div>` : ''}
-  ${describePanel()}
-  <a class="link-btn" href="#/live">Live data and settings (advanced)</a>`;
+  <h2 class="section">Car care</h2>
+  <div class="rows">
+    ${rowItem({ ...mc, title: 'Upcoming maintenance', reason: due ? `${due} item${due > 1 ? 's' : ''} due or coming up. ${mc.reason}` : mc.reason }, '#/maintenance')}
+    ${rowItem({ id: 'trips', tone: last ? 'blue' : 'gray', title: 'Trips', word: last ? `${drives.length} saved` : 'None yet', reason: last ? `Last trip ${dayName(last.at)}: ${dist(last.distanceKm)}${last.economy ? ', ' + last.economy.toFixed(1) + ' L/100 km' : ''}.` : 'Drives are saved here while the app is connected.' }, '#/trips')}
+    ${learn.done
+      ? rowItem({ id: 'normal', tone: 'blue', title: "Your car's normal", word: 'Learned', reason: 'Graphs of what\'s normal for this Maxima.' }, '#/normal')
+      : `<a class="row-item learn-row" href="#/normal"><span class="sys-icon sm t-cyan">${sysIcon('normal')}</span><div class="ri-text"><div class="ri-title">Learning your car's normal</div>
+          <div class="ri-sub">Day ${Math.max(0, learn.day)} of ${learn.of} · ${learn.drives} of 10 drives. Tap to see how to help it learn.</div>
+          <div class="mini-bar"><div style="width:${Math.min(100, Math.round((Math.min(learn.day / learn.of, learn.drives / 10)) * 100))}%"></div></div></div><span class="chev" aria-hidden="true">›</span></a>`}
+    ${rowItem({ id: 'other', tone: 'gray', title: 'Brakes and airbags', word: 'Coming later', reason: 'ABS, airbag and CVT need Nissan-specific requests.' }, '#/modules')}
+  </div>
+  ${describePanel()}`;
+}
+
+function rowItem(c, href) {
+  return `<a class="row-item t-${c.tone}" href="${href}">
+    <span class="sys-icon sm">${sysIcon(c.id, c.tone)}</span>
+    <div class="ri-text"><div class="ri-top"><span class="ri-title">${esc(c.title)}</span><span class="chip">${c.tone === 'blue' || c.tone === 'gray' ? '' : SYMBOL[c.tone] + ' '}${esc(c.word)}</span></div>
+    <div class="ri-sub">${esc(c.reason)}</div></div>
+    <span class="chev" aria-hidden="true">›</span></a>`;
 }
 
 // "Most likely causes", re-ranked as the person crosses off fixes they tried.
@@ -324,15 +416,18 @@ function causesBox(code, fixes) {
   const rows = r.next
     .map((f, i) => `<div class="cause"><div class="row" style="justify-content:space-between;align-items:baseline;gap:8px"><b>${i + 1}. ${short(f.name)}</b><span class="odds odds${i}">${['Most likely now', 'Possible', 'Less likely'][i].replace(' now', r.done.length ? ' now' : '')}</span></div>
       <div class="bar"><div style="width:${[75, 45, 20][i]}%" class="odds-bar${i}"></div></div>
-      ${f.tag === 'shop' ? '<div class="small muted">A job for a mechanic.</div>' : `<button class="btn outline auto tried-btn" data-act="tried" data-arg="${esc(code)}|${idx(f)}">Tried it, didn't help</button>`}</div>`)
+      ${f.tag === 'shop' ? '<div class="small muted">A job for a mechanic.</div>' : `<div class="didfix"><span>Did this fix work?</span><button class="yn yes" data-act="fixed" data-arg="${esc(code)}|${idx(f)}" aria-label="Yes, it fixed it">${ICON.thumbUp} Yes</button><button class="yn no" data-act="tried" data-arg="${esc(code)}|${idx(f)}" aria-label="No, it didn't help">${ICON.thumbDown} No</button></div>`}</div>`)
     .join('');
   const done = r.done
-    .map((f) => `<div class="tried-row"><span class="badge xs b-green" aria-hidden="true">✓</span><div style="flex:1"><s>${short(f.name)}</s> <span class="muted small">ruled out ${esc(dayName(f.triedAt))}</span></div><button class="link-btn" data-act="untried" data-arg="${esc(code)}|${idx(f)}">Undo</button></div>`)
+    .map((f) => `<div class="tried-row"><span class="badge xs ${f.fixed ? 'b-green' : 'b-gray'}" aria-hidden="true">${f.fixed ? '✓' : '✕'}</span><div style="flex:1">${f.fixed ? `<b>${short(f.name)}</b> <span class="fg-green small">fixed it, ${esc(dayName(f.triedAt))}</span>` : `<s>${short(f.name)}</s> <span class="muted small">didn't help, ${esc(dayName(f.triedAt))}</span>`}</div><button class="link-btn" data-act="untried" data-arg="${esc(code)}|${idx(f)}">Undo</button></div>`)
     .join('');
+  const fixedOne = r.done.find((f) => f.fixed);
+  if (fixedOne) return `<div class="affects"><div class="label">Most likely causes</div>
+    <div class="fixed-note"><b>You fixed it with the ${short(fixedOne.name).toLowerCase()}.</b> Clear the codes below, then drive normally for a week. If the light stays off, you're done. If it comes back, tap Undo.</div>${done}</div>`;
   return `<div class="affects"><div class="label">Most likely causes</div>
     ${r.allTried ? '<div class="body">You\'ve tried everything on the list. Tell me when it happens and I\'ll dig deeper.</div><a class="btn" href="#/help">Dig deeper</a>' : rows}
     ${done ? `<div class="label-sm" style="margin-top:4px">Already tried</div>${done}` : ''}
-    <div class="small muted">After a fix, clear the codes and drive for a few days. If the light comes back, tap "Tried it, didn't help" and the list moves to the next one. How to check each one is under Possible fixes.</div></div>`;
+    <div class="small muted">After a fix, clear the codes and drive for a few days. If the light comes back, tap "No" and the list moves to the next one. How to check each one is under Possible fixes.</div></div>`;
 }
 
 async function engine({ scan, scans }) {
@@ -368,7 +463,7 @@ async function engine({ scan, scans }) {
       const kind = c.kinds.map((k) => KIND_NOTE[k]).join(' ');
       const fixOpen = ui['fix' + idx];
       const fixes = d.fixes || [];
-      const tried = Object.fromEntries(rankCauses(c.code, fixes).done.map((f) => [f.name, { at: f.triedAt }]));
+      const tried = Object.fromEntries(rankCauses(c.code, fixes).done.map((f) => [f.name, { at: f.triedAt, fixed: f.fixed }]));
       const days = first ? Math.max(0, Math.round((Date.now() - first) / 86400000)) : 0;
       const since = first ? (days === 0 ? 'First seen today' : `First seen ${dayName(first)} (${days} day${days === 1 ? '' : 's'} ago)`) : 'First seen today';
       const driven = scan.mil && scan.distMil > 0 ? ' · ' + dist(scan.distMil) + ' with light on' : '';
@@ -402,7 +497,7 @@ async function engine({ scan, scans }) {
           const canMap = !!(f.spot || f.hose);
           return `<div class="item" style="padding:14px 16px"><span class="num">${i + 1}</span><div class="stack6" style="flex:1;min-width:0">
             <div class="item-name">${esc(f.name)}</div><div class="item-note">${esc(f.note)}</div>
-            ${tried[f.name] ? `<span class="tag tried-tag">✓ Tried ${esc(dayName(tried[f.name].at))}, didn't fix it</span>` : ''}
+            ${tried[f.name] ? `<span class="tag tried-tag">${tried[f.name].fixed ? '✓ Fixed it' : '✕ Didn\'t help'}, ${esc(dayName(tried[f.name].at))}</span>` : ''}
             ${tag ? `<span class="tag" style="border-color:${tag.color};color:${tag.color}">${esc(tag.label)}</span>` : ''}
             ${canMap ? `<button class="btn outline auto" data-act="map" data-arg="${key}">${ui.map === key ? 'Hide picture' : 'Show me where'}</button>` : ''}
             ${canMap && ui.map === key ? `<div style="margin-left:-46px">${carMap(f)}</div>` : ''}
@@ -413,11 +508,11 @@ async function engine({ scan, scans }) {
     .join('');
   const ff = scan.freeze;
   return `${back()}
-    <section class="hero t-${tone}" style="gap:0"><div class="row"><div class="eng-icon" style="border-color:${COLOR[tone]}">${ICON.engine(COLOR[tone])}</div>
-      <div class="stack6"><h1 style="font-size:30px">${scan.mil ? 'Engine light is on' : codes.every((c) => !c.kinds.includes('stored')) ? 'Engine light is off' : n === 1 ? 'A code was found' : 'Codes were found'}</h1><div class="hero-sub" style="font-size:17px">${n} code${n > 1 ? 's' : ''} · checked ${esc(when(scan.at))}</div></div></div></section>
+    <div class="code-banner t-${tone}"><span class="cb-icon">${ICON.engine('#000')}</span><div><div class="cb-title">${n} code${n > 1 ? 's' : ''} found</div><div class="cb-sub">${scan.mil ? 'Engine light is on' : 'Engine light is off'} · checked ${esc(when(scan.at))}</div></div></div>
     ${cleared}
     ${blocks}
-    ${ff ? `<button class="btn outline left" data-act="toggle" data-arg="freeze">${ui.freeze ? 'Hide engine snapshot' : 'What was the engine doing when this happened?'}</button>
+    <div class="pair">${ff ? `<button class="btn outline" data-act="toggle" data-arg="freeze" aria-expanded="${!!ui.freeze}">Engine snapshot</button>` : ''}<a class="btn outline" href="#/selftests">Self-tests</a></div>
+    ${ff ? `
       ${ui.freeze ? `<div class="snap"><div class="muted small" style="grid-column:span 2">When ${esc(ff.code)} set:</div>
         ${[['Car speed', ff.speed != null ? speed(ff.speed) : null], ['Engine temp', ff.coolant != null ? temp(ff.coolant) + (ff.coolant < 50 ? ' · cold' : '') : null], ['Outside air', ff.ambient != null ? temp(ff.ambient) : null], ['Fuel level', ff.fuel != null ? Math.round(ff.fuel) + '%' : null], ['Engine speed', ff.rpm != null ? Math.round(ff.rpm).toLocaleString() + ' RPM' : null], ['Engine load', ff.load != null ? Math.round(ff.load) + '%' : null], ['Fuel trim B1', ff.stftB1 != null ? `${ff.stftB1.toFixed(0)}% / ${ff.ltftB1.toFixed(0)}%` : null]]
           .filter((r) => r[1] != null)
@@ -538,6 +633,18 @@ async function cooling({ drives }) {
         <div class="tr"><span>Warm-up time</span><b class="fg-${warm.tone}">${warm.now != null ? Math.round(warm.now) + ' min' + (word(warm) ? ' · ' + word(warm) : '') : '–'}</b></div>
       </div>
       ${run.series.length ? `<h2 style="margin-top:8px">Running temperature</h2>${lineChart({ points: run.series.map((p) => ({ at: p.at, v: toTemp(p.v) })), band: run.band && { lo: toTemp(run.band.lo), hi: toTemp(run.band.hi) }, min: toTemp(80), max: toTemp(110), fmt: (v) => Math.round(v) + '°', unitLabel: 'Running temperature (' + tempUnit() + ')', label: 'Running temperature over time' })}` : ''}
+      ${(() => {
+        const m = evaluate(drives, 'misfireTotal');
+        return m.series.length >= 2 ? `<h2 style="margin-top:8px">Misfires per drive, over time</h2>${lineChart({ points: m.series, band: m.band, min: 0, max: Math.max(10, ...m.series.map((p) => p.v)), fmt: (v) => Math.round(v), unitLabel: 'Total misfires on each drive', label: 'Misfires per drive over time' })}` : '';
+      })()}
+      ${(() => {
+        const c1 = evaluate(drives, 'catB1'), c2 = evaluate(drives, 'catB2');
+        const w = (c) => (c.now == null ? '–' : c.now <= 0 ? 'Failing its test' : c.tone === 'yellow' ? 'Getting closer to failing' : 'Passing, plenty of room');
+        return c1.now == null && c2.now == null ? '' : `<h2 style="margin-top:8px">Catalytic converters</h2><div class="table">
+          <div class="tr"><span>Bank 1 (back)</span><b class="fg-${c1.tone}">${w(c1)}</b></div>
+          <div class="tr"><span>Bank 2 (front)</span><b class="fg-${c2.tone}">${w(c2)}</b></div></div>
+          <div class="small muted">From the car's own self-test. "Room" shrinks slowly as a converter wears out.</div>`;
+      })()}
       ${learningNote(drives) ? `<div class="muted">${esc(learningNote(drives))}</div>` : ''}
     </div>
     <div class="stack"><h2>Watch for</h2>
@@ -698,6 +805,116 @@ async function help({ scan, drives }) {
     <div class="small muted">${src === 'claude' ? 'A best guess from your car\'s data. It does not replace a mechanic. Each answer costs a few cents.' : src === 'practice' ? 'Practice answer from the app\'s built-in list.' : 'Answer from the app\'s built-in list. Deeper answers come once the Claude help service is set up.'}</div>`;
 }
 
+// ---- bottom tabs ----
+const TABS = [
+  ['', 'Home', '<path d="M4 11l8-7 8 7"/><path d="M6 10v10h12V10"/>'],
+  ['trips', 'Trips', '<path d="M4 19c3 0 3-6 6-6s3 6 6 6 3-8 4-12"/><circle cx="20" cy="5" r="2"/>'],
+  ['help', 'Ask', '<path d="M4 5h16v11H9l-5 4z"/><path d="M10 9.5a2 2 0 1 1 2.5 1.9c-.4.2-.5.5-.5 1"/>'],
+  ['live', 'More', '<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>'],
+];
+const TAB_OF = { trip: 'trips', settings: 'live', history: 'live' };
+function tabBar(name) {
+  const cur = TAB_OF[name] ?? (TABS.some((t) => t[0] === name) ? name : '');
+  return `<nav class="tabbar" aria-label="Main">${TABS.map(([k, label, path]) => `<a href="#/${k}" class="tab-i${k === cur ? ' on' : ''}" ${k === cur ? 'aria-current="page"' : ''}><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg><span>${label}</span></a>`).join('')}</nav>`;
+}
+
+// ---- trips ----
+const gasPrice = () => parseFloat(String(store.settings().gasPrice ?? 1.45).replace(',', '.')) || 1.45;
+const litres = (d) => d.fuelL ?? (d.economy && d.distanceKm ? (d.economy * d.distanceKm) / 100 : null);
+const money = (v) => (v == null ? '–' : '$' + v.toFixed(2));
+
+async function trips({ drives }) {
+  const list = [...drives].reverse().filter((d) => d.distanceKm >= 0.5 || d.durationMin >= 2);
+  const month = drives.filter((d) => d.at > Date.now() - 30 * 86400000);
+  const mKm = month.reduce((a, d) => a + (d.distanceKm || 0), 0);
+  const mL = month.reduce((a, d) => a + (litres(d) || 0), 0);
+  return `<div class="stack6"><div class="eyebrow">Trips</div><h1>Your drives</h1></div>
+    <div class="stat3">
+      <div><b>${dist(mKm)}</b><span>Last 30 days</span></div>
+      <div><b>${mL ? Math.round(mL) + ' L' : '–'}</b><span>Gas used</span></div>
+      <div><b>${mL ? money(mL * gasPrice()) : '–'}</b><span>About</span></div>
+    </div>
+    ${list.length ? `<div class="rows">${list.slice(0, 40).map((d) => `<a class="row-item trip-row" href="#/trip?${d.at}">
+      <div class="ri-text"><div class="ri-top"><span class="ri-title">${esc(dayName(d.at))}, ${esc(new Date(d.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}</span></div>
+      <div class="ri-sub">${[dist(d.distanceKm || 0), (d.durationMin ?? '–') + ' min', d.economy ? d.economy.toFixed(1) + ' L/100 km' : null].filter(Boolean).map(esc).join(' · ')}</div></div>
+      <span class="chev" aria-hidden="true">›</span></a>`).join('')}</div>`
+      : `<div class="card" style="padding:18px"><div class="body">No drives yet. Open the app before you start the car and tap <b>Check my car</b>. Each drive saves here by itself.</div></div>`}`;
+}
+
+async function trip({ drives }) {
+  const at = +(location.hash.split('?')[1] || 0);
+  const d = drives.find((x) => x.at === at) || drives[drives.length - 1];
+  if (!d) return `${back('#/trips')}<h1>Trip</h1><div class="muted">Not found.</div>`;
+  const tr = d.trace || [];
+  const k = ui.tripKey || 'speed';
+  const KEYS = { speed: ['Speed', (v) => Math.round(toSpeed(v)) + ' ' + speedUnit(), '#38bdf8'], rpm: ['Engine speed', (v) => Math.round(v).toLocaleString() + ' RPM', '#fbbf24'], coolant: ['Engine temp', (v) => temp(v), '#f87171'], throttle: ['Throttle', (v) => Math.round(v) + '%', '#a78bfa'] };
+  const vals = tr.map((p) => p[k]).filter((v) => v != null);
+  const mn = vals.length ? Math.min(...vals) : null, mx = vals.length ? Math.max(...vals) : null, avg = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+  const L = litres(d);
+  return `${back('#/trips')}
+    <div class="stack6"><div class="eyebrow">Trip</div><h1>${esc(dayName(d.at))}, ${esc(new Date(d.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}</h1></div>
+    <div class="stat3"><div><b>${dist(d.distanceKm || 0)}</b><span>Distance</span></div><div><b>${d.durationMin ?? '–'} min</b><span>Time</span></div><div><b>${tr.length ? Math.round(toSpeed(Math.max(...tr.map((p) => p.speed || 0)))) : '–'}</b><span>Top ${esc(speedUnit())}</span></div></div>
+    <div class="card trip-card"><div class="label-sm">Gas</div>
+      <div class="big-num">${d.economy ? d.economy.toFixed(1) + ' <small>L/100 km</small>' : '–'}</div>
+      <div class="row" style="gap:28px"><div><b>${L ? L.toFixed(1) + ' L' : '–'}</b><div class="small muted">Gas used</div></div><div><b>${L ? money(L * gasPrice()) : '–'}</b><div class="small muted">Cost at $${gasPrice().toFixed(2)}/L</div></div></div>
+      <div class="small muted">Worked out from the engine's air flow sensor, so it's close but not exact.</div></div>
+    <div class="card trip-card"><div class="label-sm">During the drive</div>
+      <div class="chips">${Object.entries(KEYS).map(([key, [label]]) => `<button class="chip-btn${key === k ? ' on' : ''}" data-act="tripKey" data-arg="${key}" aria-pressed="${key === k}">${label}</button>`).join('')}</div>
+      ${vals.length > 2 ? traceChart(tr, k, KEYS[k][2]) : '<div class="muted">No detail saved for this drive.</div>'}
+      ${vals.length ? `<div class="stat3 flat"><div><b>${esc(KEYS[k][1](mn))}</b><span>Lowest</span></div><div><b>${esc(KEYS[k][1](avg))}</b><span>Average</span></div><div><b>${esc(KEYS[k][1](mx))}</b><span>Highest</span></div></div>` : ''}
+    </div>
+    <div class="table">
+      ${d.crankV ? `<div class="tr"><span>Battery while starting</span><b>${d.crankV.toFixed(1)} V</b></div>` : ''}
+      ${d.idleV ? `<div class="tr"><span>Charging at idle</span><b>${d.idleV.toFixed(1)} V</b></div>` : ''}
+      ${d.runTemp ? `<div class="tr"><span>Running temperature</span><b>${esc(temp(d.runTemp))}</b></div>` : ''}
+      ${d.warmupMin ? `<div class="tr"><span>Warm-up time</span><b>${d.warmupMin} min</b></div>` : ''}
+      ${d.misfireTotal != null ? `<div class="tr"><span>Misfires</span><b>${d.misfireTotal}</b></div>` : ''}
+    </div>`;
+}
+
+function traceChart(tr, k, color) {
+  const W = 352, H = 200, x0 = 8, x1 = 344, y0 = 10, y1 = 180;
+  const pts = tr.filter((p) => p[k] != null);
+  const tMax = Math.max(1, pts[pts.length - 1].t);
+  const vMax = Math.max(...pts.map((p) => p[k])) * 1.1 || 1, vMin = Math.min(0, ...pts.map((p) => p[k]));
+  const X = (t) => x0 + (t / tMax) * (x1 - x0), Y = (v) => y1 - ((v - vMin) / (vMax - vMin)) * (y1 - y0);
+  const line = pts.map((p, i) => `${i ? 'L' : 'M'}${X(p.t).toFixed(1)},${Y(p[k]).toFixed(1)}`).join('');
+  const mins = Math.round(tMax / 60);
+  return `<svg class="trace" viewBox="0 0 ${W} ${H + 22}" role="img" aria-label="${k} during the drive">
+    <defs><linearGradient id="tg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity=".45"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>
+    ${[0.25, 0.5, 0.75].map((f) => `<line x1="${x0}" x2="${x1}" y1="${y0 + f * (y1 - y0)}" y2="${y0 + f * (y1 - y0)}" stroke="#2b3550" stroke-width="1"/>`).join('')}
+    <path d="${line}L${X(tMax)},${y1}L${x0},${y1}Z" fill="url(#tg)"/><path d="${line}" fill="none" stroke="${color}" stroke-width="2.5" stroke-linejoin="round"/>
+    <text x="${x0}" y="${H + 18}" fill="#9aa4bf" font-size="14">Start</text><text x="${x1}" y="${H + 18}" fill="#9aa4bf" font-size="14" text-anchor="end">${mins} min</text></svg>`;
+}
+
+// ---- self-tests (readiness monitors) ----
+const MON = {
+  misfire: ['Misfire check', 'Watches every cylinder for skipping.'],
+  fuel: ['Fuel system', 'Checks the fuel mixture control.'],
+  components: ['Sensors and parts', 'Checks sensors for broken wires.'],
+  catalyst: ['Catalytic converter', 'Checks it still cleans the exhaust.'],
+  heatedCatalyst: ['Heated catalyst', ''],
+  evap: ['Fuel vapor (EVAP) leak test', 'Pressure-tests the gas tank system. Runs after the car sits overnight.'],
+  secondaryAir: ['Secondary air', ''],
+  acRefrigerant: ['A/C refrigerant', ''],
+  o2: ['Air-fuel sensors', 'Checks the front and rear oxygen sensors.'],
+  o2Heater: ['Sensor heaters', 'Checks the heaters inside the oxygen sensors.'],
+  egr: ['EGR / valve timing', 'Checks the variable valve timing.'],
+};
+async function selftests({ scan }) {
+  const mon = (scan && scan.monitors) || null;
+  const notDone = mon ? mon.filter((m) => !m.done) : [];
+  return `${back('#/engine')}
+    <div class="stack6"><div class="eyebrow">Engine light</div><h1>Self-tests</h1>
+    <div class="muted" style="font-size:17px">The car tests itself while you drive. After codes are cleared, each test has to run again before it counts.</div></div>
+    ${!mon ? '<div class="card" style="padding:18px"><div class="body">Tap <b>Check my car</b> to read these.</div></div>' : `
+    ${verdictCard(notDone.length ? 'yellow' : 'green', notDone.length ? `${notDone.length} not finished` : 'All finished', notDone.length ? 'Some tests haven\'t finished yet' : 'Every test has finished', notDone.length ? 'Normal right after clearing codes or disconnecting the battery. Keep driving normally. The EVAP test can take a few days, because it needs the car to sit overnight.' : 'The car has finished checking itself. If no codes came back, the earlier problem is fixed.')}
+    <div class="rows">${mon.map((m) => `<div class="row-item static"><span class="badge xs ${m.done ? 'b-green' : 'b-yellow'}" aria-hidden="true">${m.done ? '✓' : '…'}</span>
+      <div class="ri-text"><div class="ri-top"><span class="ri-title">${esc((MON[m.id] || [m.id])[0])}</span><span class="${m.done ? 'fg-green' : 'fg-yellow'}" style="font-weight:700;white-space:nowrap">${m.done ? 'Finished' : 'Not yet'}</span></div>
+      ${(MON[m.id] || [])[1] ? `<div class="ri-sub">${esc(MON[m.id][1])}</div>` : ''}</div></div>`).join('')}</div>
+    <div class="small muted">Checked ${esc(when(scan.at))}.</div>`}`;
+}
+
 // ---- advanced ----
 const GAUGES = [
   ['volts', 'Battery voltage', (v) => v.toFixed(1), 'V', 11, 15.5],
@@ -766,6 +983,7 @@ async function settingsScreen({ drives }) {
     <div class="table">
       <label class="setting"><span>Practice mode (pretend car)</span><input type="checkbox" data-set="practice" ${s.practice ? 'checked' : ''}></label>
       ${s.practice ? `<label class="setting"><span>Practice problem</span><select data-set="scenario">${Object.entries(SCENARIOS).map(([k, v]) => `<option value="${k}" ${k === s.scenario ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}</select></label>` : ''}
+      <label class="setting"><span>Gas price ($ per litre)</span><input class="input" style="width:110px;min-height:48px" inputmode="decimal" data-set="gasPrice" value="${esc(String(s.gasPrice ?? 1.45))}"></label>
       <label class="setting"><span>Units</span><select data-set="units"><option value="metric" ${s.units === 'metric' ? 'selected' : ''}>°C, km/h, km</option><option value="imperial" ${s.units === 'imperial' ? 'selected' : ''}>°F, mph, miles</option></select></label>
       <div class="setting"><span>Learning normal ranges</span><b>${l.done ? 'Done' : `Day ${l.day} of ${l.of}`}</b></div>
       <div class="setting"><span>Drives saved</span><b>${drives.length}</b></div>
@@ -793,9 +1011,9 @@ async function start() {
   store.useDatabase(s.practice);
   if (s.practice) {
     // New practice data came with new features: start the pretend history over once.
-    if (s.seedV !== 2) {
+    if (s.seedV !== 4) {
       await store.clearAll();
-      store.saveSettings({ seedV: 2 });
+      store.saveSettings({ seedV: 4 });
     }
     await seedPracticeHistory();
     seedPracticeMaint();

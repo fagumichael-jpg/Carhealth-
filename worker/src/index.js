@@ -2,7 +2,7 @@
 //  POST /diagnose   codes + trends in, plain-English diagnosis out (calls Claude)
 //  POST /history    save one scan or drive summary
 //  GET  /history    list saved summaries (so the history survives a phone change)
-// Every request must carry "Authorization: Bearer <APP_TOKEN>".
+// Only requests from the app's own website (ALLOWED_ORIGIN) are answered, with a daily cap.
 
 import Anthropic from '@anthropic-ai/sdk';
 
@@ -43,21 +43,33 @@ const SCHEMA = {
   },
 };
 
-const cors = {
-  'access-control-allow-origin': '*',
+const corsFor = (env) => ({
+  'access-control-allow-origin': env.ALLOWED_ORIGIN || '*',
   'access-control-allow-methods': 'GET, POST, OPTIONS',
   'access-control-allow-headers': 'content-type, authorization',
-};
+  vary: 'origin',
+});
+let cors = {};
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json', ...cors } });
 
 export default {
   async fetch(req, env) {
+    cors = corsFor(env);
     if (req.method === 'OPTIONS') return new Response(null, { headers: cors });
+    // Only the app's own site (or someone holding the optional APP_TOKEN) may use this.
+    const origin = req.headers.get('origin') || '';
     const auth = req.headers.get('authorization') || '';
-    if (!env.APP_TOKEN || auth !== 'Bearer ' + env.APP_TOKEN) return json({ error: 'Wrong app password' }, 401);
+    const okOrigin = env.ALLOWED_ORIGIN && origin === env.ALLOWED_ORIGIN;
+    const okToken = env.APP_TOKEN && auth === 'Bearer ' + env.APP_TOKEN;
+    if (!okOrigin && !okToken) return json({ error: 'Not allowed' }, 403);
     const url = new URL(req.url);
 
     if (url.pathname === '/diagnose' && req.method === 'POST') {
+      // Daily cap so a bug or a stranger can't run up the bill.
+      const day = 'count:' + new Date().toISOString().slice(0, 10);
+      const used = parseInt((await env.HISTORY.get(day)) || '0', 10);
+      if (used >= parseInt(env.DAILY_LIMIT || '40', 10)) return json({ error: "That's enough questions for today. Try again tomorrow." }, 429);
+      await env.HISTORY.put(day, String(used + 1), { expirationTtl: 3 * 86400 });
       const { context, question, history = [] } = await req.json();
       const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
       const msg = await client.beta.messages.create({
@@ -90,8 +102,8 @@ export default {
       const out = [];
       let cursor;
       do {
-        const page = await env.HISTORY.list({ cursor });
-        for (const k of page.keys) out.push(JSON.parse(await env.HISTORY.get(k.name)));
+        const page = await env.HISTORY.list({ cursor, prefix: '' });
+        for (const k of page.keys) if (!k.name.startsWith('count:')) out.push(JSON.parse(await env.HISTORY.get(k.name)));
         cursor = page.list_complete ? null : page.cursor;
       } while (cursor);
       return json(out);

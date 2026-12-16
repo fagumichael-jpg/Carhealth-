@@ -12,7 +12,22 @@ const pickEngine = (answers) => answers.find((a) => ENGINE_IDS.includes(a.ecu)) 
 
 // Mode 01 PIDs we use. f gets the data bytes after the PID byte.
 export const PIDS = {
-  0x01: { key: 'status', f: (d) => ({ mil: !!(d[0] & 0x80), dtcCount: d[0] & 0x7f }) },
+  0x01: {
+    key: 'status',
+    f: (d) => {
+      // Self-test ("readiness monitor") status: which tests this car has, and which finished since codes were cleared.
+      const B = d[1] || 0, C = d[2] || 0, D = d[3] || 0;
+      const mon = [];
+      const add = (id, has, notDone) => has && mon.push({ id, done: !notDone });
+      add('misfire', B & 0x01, B & 0x10);
+      add('fuel', B & 0x02, B & 0x20);
+      add('components', B & 0x04, B & 0x40);
+      if (!(B & 0x08)) {
+        ['catalyst', 'heatedCatalyst', 'evap', 'secondaryAir', 'acRefrigerant', 'o2', 'o2Heater', 'egr'].forEach((id, i) => add(id, C & (1 << i), D & (1 << i)));
+      }
+      return { mil: !!(d[0] & 0x80), dtcCount: d[0] & 0x7f, monitors: mon };
+    },
+  },
   0x04: { key: 'load', unit: '%', f: (d) => (d[0] * 100) / 255 },
   0x05: { key: 'coolant', unit: '°C', f: (d) => d[0] - 40 },
   0x06: { key: 'stftB1', unit: '%', f: (d) => (d[0] - 128) * (100 / 128) },
