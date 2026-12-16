@@ -6,11 +6,12 @@ import { engineCard, batteryStatus, coolingStatus, fuelStatus, overall, uniqueCo
 import { maintStatus, maintCard, setOdometer, markDone, seedPracticeMaint } from './data/maintenance.js';
 import { askForHelp } from './ai.js';
 import { rankCauses, markTried, undoTried } from './data/tried.js';
+import { notes, addNote, removeNote, thread, addTurn, clearThread } from './data/notes.js';
 import { SCENARIOS } from './obd/transport-sim.js';
 import { bleSupported } from './obd/transport-ble.js';
 import { esc, ICON, SYMBOL, COLOR, FG, back, temp, tempUnit, toTemp, speed, dist, speedUnit, toSpeed, dayName, when, lineChart, barChart, carMap } from './ui/util.js';
 
-export const VERSION = '1.0.0';
+export const VERSION = '1.1.0';
 const app = document.getElementById('app');
 const ui = {}; // per-screen state (open sections etc.)
 
@@ -62,8 +63,11 @@ app.addEventListener('click', async (e) => {
     await fn(arg, el);
   }
 });
+app.addEventListener('input', (e) => {
+  if (e.target.id === 'desc' || e.target.id === 'q') ui.draft = e.target.value;
+});
 app.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && e.target.id === 'q') {
+  if (e.key === 'Enter' && e.target.id === 'q' && e.target.tagName === 'INPUT') {
     e.preventDefault();
     ACTIONS.ask();
   }
@@ -102,9 +106,30 @@ const ACTIONS = {
     render();
   },
   ask: async () => {
-    const q = (document.getElementById('q') || {}).value || '';
-    ui.helpQ = q;
+    const el = document.getElementById('q') || document.getElementById('desc');
+    const q = ((el || {}).value || '').trim();
+    if (!q) return el && el.focus();
+    addNote(q);
+    ui.draft = '';
+    if (!location.hash.startsWith('#/help')) {
+      ui.skipAuto = true;
+      location.hash = '#/help';
+    }
     await runHelp(q);
+  },
+  chip: (text) => {
+    const el = document.getElementById('desc') || document.getElementById('q');
+    if (!el) return;
+    el.value = (el.value.trim() ? el.value.trim().replace(/[.]?$/, '. ') : '') + text;
+    ui.draft = el.value;
+    el.focus();
+  },
+  delNote: (at) => (removeNote(at), render()),
+  newChat: () => {
+    clearThread();
+    ui.helpAnswer = null;
+    ui.helpError = null;
+    render();
   },
   connect: async () => {
     await car.connect();
@@ -227,6 +252,7 @@ async function runHelp(q) {
   try {
     ui.helpAnswer = await askForHelp(q);
     ui.helpError = null;
+    addTurn(q, ui.helpAnswer);
   } catch (err) {
     ui.helpError = err.message;
   }
@@ -286,7 +312,7 @@ async function home({ scan, drives }) {
     ${card({ id: 'other', tone: 'gray', title: 'Brakes and airbags', word: 'Not checked yet', reason: 'ABS, SRS and CVT need Nissan-specific requests. Coming later.' }, '#/modules')}
   </div>
   ${!learn.done && drives.length ? `<div class="status-line muted small">Learning what's normal for this car: day ${learn.day} of ${learn.of}</div>` : ''}
-  <a class="btn outline3" href="#/help">${ICON.help} What's wrong? Ask for help</a>
+  ${describePanel()}
   <a class="link-btn" href="#/live">Live data and settings (advanced)</a>`;
 }
 
@@ -304,7 +330,7 @@ function causesBox(code, fixes) {
     .map((f) => `<div class="tried-row"><span class="badge xs b-green" aria-hidden="true">✓</span><div style="flex:1"><s>${short(f.name)}</s> <span class="muted small">ruled out ${esc(dayName(f.triedAt))}</span></div><button class="link-btn" data-act="untried" data-arg="${esc(code)}|${idx(f)}">Undo</button></div>`)
     .join('');
   return `<div class="affects"><div class="label">Most likely causes</div>
-    ${r.allTried ? '<div class="body">You\'ve tried everything on the list. Time for a mechanic, or tap "Ask" below.</div>' : rows}
+    ${r.allTried ? '<div class="body">You\'ve tried everything on the list. Tell me when it happens and I\'ll dig deeper.</div><a class="btn" href="#/help">Dig deeper</a>' : rows}
     ${done ? `<div class="label-sm" style="margin-top:4px">Already tried</div>${done}` : ''}
     <div class="small muted">After a fix, clear the codes and drive for a few days. If the light comes back, tap "Tried it, didn't help" and the list moves to the next one. How to check each one is under Possible fixes.</div></div>`;
 }
@@ -368,7 +394,6 @@ async function engine({ scan, scans }) {
           <div class="history-line"><span>${esc(since + driven)}. ${newer ? '<b class="fg-yellow">New codes since then.</b>' : '<b class="fg-green">Steady, not getting worse.</b>'}</span></div>
         </div>
       </div>
-      ${idx === 0 ? askBox('Ask about this code', 'Example: Can I still drive it?') : ''}
       ${fixes.length ? `<button class="btn" style="min-height:64px;font-size:22px" data-act="toggle" data-arg="fix${idx}" aria-expanded="${!!fixOpen}">${fixOpen ? 'Hide possible fixes' : 'Possible fixes' + (n > 1 ? ' for ' + esc(c.code) : '') + ' (' + fixes.length + ')'}</button>` : ''}
       ${fixOpen ? `<div class="stack"><div class="muted">Most likely first. Try them in this order.</div>${fixes
         .map((f, i) => {
@@ -618,31 +643,59 @@ async function modules() {
     <a class="btn outline3" href="#/help">What's wrong? Ask for help</a>`;
 }
 
+const CHIPS = ['After remote start', 'On cold mornings', 'After filling up gas', 'On the highway', 'When idling', 'After rain or a car wash'];
+
+function describePanel() {
+  const n = notes().length;
+  return `<section class="card describe">
+    <div class="row" style="gap:12px"><span class="describe-icon" aria-hidden="true">${ICON.help}</span><h2 style="font-size:24px">Tell me what's happening</h2></div>
+    <div class="muted">When does the light come on? Any sounds, smells or shaking? The more you say, the better the answer.</div>
+    <textarea id="desc" class="input textarea" rows="3" placeholder="Example: The engine light comes on mostly after I use remote start.">${esc(ui.draft || '')}</textarea>
+    <div class="label-sm">When does it happen? Tap to add</div>
+    <div class="chips">${CHIPS.map((c) => `<button class="chip-btn" data-act="chip" data-arg="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+    <button class="btn describe-go" data-act="ask">Get an answer</button>
+    ${n ? `<a class="more" href="#/help">${n === 1 ? '1 thing' : n + ' things'} you've told me so far ›</a>` : ''}
+  </section>`;
+}
+
+function answerBlock(a) {
+  return `<div class="card answer-card">
+    ${a.answer ? `<div class="answer-lead">${esc(a.answer)}</div>` : ''}
+    <div class="answer-sum">${esc(a.summary)}</div>
+    ${a.causes && a.causes.length ? `<div class="label-sm">Possible causes</div>${a.causes
+      .map((c, i) => `<div class="cause"><div class="row" style="justify-content:space-between;align-items:baseline;gap:8px"><b>${esc(c.name)}</b><span class="odds odds${Math.min(i, 2)}">${esc(c.odds)}</span></div>
+        <div class="bar"><div style="width:${Math.max(5, Math.min(100, c.pct || 30))}%" class="odds-bar${Math.min(i, 2)}"></div></div><div class="small muted">${esc(c.why)}</div></div>`)
+      .join('')}` : ''}
+    ${a.steps && a.steps.length ? `<div class="label-sm">What to do next</div>${a.steps.map((st, i) => `<div class="row" style="align-items:flex-start;font-size:19px;line-height:1.4"><span class="num">${i + 1}</span><span>${esc(st)}</span></div>`).join('')}` : ''}
+    ${a.followUp ? `<div class="follow"><b>Question for you:</b> ${esc(a.followUp)}</div>` : ''}
+  </div>`;
+}
+
 async function help({ scan, drives }) {
-  if (!ui.helpAnswer && !ui.helpLoading && !ui.helpError) setTimeout(() => runHelp(''), 0);
-  const a = ui.helpAnswer;
+  const turns = thread();
+  if (!turns.length && !ui.helpAnswer && !ui.helpLoading && !ui.helpError && !ui.skipAuto) setTimeout(() => runHelp(''), 0);
+  ui.skipAuto = false;
   const n = scan ? uniqueCodes(scan).length : 0;
   const weeks = drives.length ? Math.max(1, Math.round((Date.now() - drives[0].at) / (7 * 86400000))) : 0;
+  const myNotes = notes();
+  const src = turns.length ? turns[turns.length - 1].a.source : ui.helpAnswer && ui.helpAnswer.source;
   return `${back()}
-    <div class="stack6"><h1>Here's what's probably going on</h1>
-      <div class="muted" style="font-size:17px">Looked at: ${n ? (n === 1 ? 'the code' : n + ' codes') + ', the engine snapshot, ' : ''}${weeks ? weeks + ' weeks of history' : 'no history yet'}.</div></div>
-    ${ui.helpLoading && !a ? '<div class="spinner" style="margin:30px auto"></div><div class="muted" style="text-align:center">Thinking it over…</div>' : ''}
+    <div class="stack6"><h1>Let's figure it out</h1>
+      <div class="muted" style="font-size:17px">Looking at: ${n ? (n === 1 ? 'the code' : n + ' codes') + ', the engine snapshot, ' : ''}${weeks ? weeks + ' weeks of history' : 'no history yet'}, what you've tried${myNotes.length ? ' and what you told me' : ''}.</div></div>
+    ${turns.map((t) => `${t.q ? `<div class="bubble">${esc(t.q)}</div>` : ''}${answerBlock(t.a)}`).join('')}
+    ${ui.helpLoading ? '<div class="spinner" style="margin:20px auto"></div><div class="muted" style="text-align:center">Thinking it over…</div>' : ''}
     ${ui.helpError ? `<div class="notice bg-red fg-red" style="border-color:var(--red)">${esc(ui.helpError)}</div>` : ''}
-    ${a ? `
-    <div class="card" style="border-color:var(--link);padding:18px;font-size:21px;line-height:1.45">${esc(a.summary)}</div>
-    ${a.causes && a.causes.length ? `<div class="stack"><h2>Possible causes</h2>${a.causes
-      .map((c, i) => `<div class="item" style="flex-direction:column;gap:8px"><div class="row" style="justify-content:space-between;width:100%;align-items:baseline"><span class="item-name">${esc(c.name)}</span><span style="font-size:17px;font-weight:700;white-space:nowrap;color:${i ? '#A1A1AA' : '#FFCC00'}">${esc(c.odds)}</span></div>
-        <div class="bar" style="height:12px;border-radius:6px;width:100%"><div style="height:12px;width:${Math.max(5, Math.min(100, c.pct || 30))}%;background:${i ? '#A1A1AA' : '#FFCC00'}"></div></div><div class="item-note">${esc(c.why)}</div></div>`)
-      .join('')}</div>` : ''}
-    ${a.steps && a.steps.length ? `<div class="stack"><h2>What to do next</h2>${a.steps.map((s, i) => `<div class="row" style="align-items:flex-start;font-size:20px;line-height:1.4"><span class="num">${i + 1}</span><span>${esc(s)}</span></div>`).join('')}</div>` : ''}
-    ` : ''}
-    <div class="card" style="padding:16px 18px;gap:10px;border-width:2px">
-      <label for="q" style="font-size:21px;font-weight:700">Ask a question</label>
-      <input id="q" class="input" value="${esc(ui.helpQ || '')}" placeholder="Example: Can I drive 300 km to see family?" enterkeyhint="send">
-      <button class="btn outline" data-act="ask">Ask</button>
-      ${a && a.answer ? `<div class="answer">${esc(a.answer)}</div>` : ''}
+    <div class="card describe">
+      <label for="q" style="font-size:21px;font-weight:700">${turns.length ? 'Tell me more, or answer my question' : 'Tell me what\'s happening'}</label>
+      <textarea id="q" class="input textarea" rows="3" placeholder="Example: It only happens after remote start, never when I start it myself.">${esc(ui.draft || '')}</textarea>
+      <div class="chips">${CHIPS.map((c) => `<button class="chip-btn" data-act="chip" data-arg="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+      <button class="btn describe-go" data-act="ask" ${ui.helpLoading ? 'disabled' : ''}>Send</button>
     </div>
-    <div class="small muted">${a && a.source === 'claude' ? 'This is a best guess from your car\'s data. It does not replace a mechanic. Each check costs a few cents.' : a && a.source === 'practice' ? 'Practice answer from the app\'s built-in code list. Once the help service is set up, real checks go to Claude (a few cents each).' : 'Answer from the app\'s built-in code list. The help service is not set up yet.'}</div>`;
+    ${myNotes.length ? `<div class="stack"><h2>What you've told me</h2><div class="small muted">Saved, and sent with every check so you don't have to repeat it.</div>${myNotes
+      .map((x) => `<div class="tried-row"><div style="flex:1">${esc(x.text)} <span class="muted small">· ${esc(dayName(x.at))}</span></div><button class="link-btn" data-act="delNote" data-arg="${x.at}" aria-label="Remove">Remove</button></div>`)
+      .join('')}</div>` : ''}
+    ${turns.length ? '<button class="btn quiet" data-act="newChat">Start a fresh conversation</button>' : ''}
+    <div class="small muted">${src === 'claude' ? 'A best guess from your car\'s data. It does not replace a mechanic. Each answer costs a few cents.' : src === 'practice' ? 'Practice answer from the app\'s built-in list.' : 'Answer from the app\'s built-in list. Deeper answers come once the Claude help service is set up.'}</div>`;
 }
 
 // ---- advanced ----

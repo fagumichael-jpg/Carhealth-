@@ -12,12 +12,15 @@ Write short, plain sentences. Use real part names. No jargon he would not know f
 Rank likely causes from cheapest and most likely to least likely, with Nissan-specific known issues where they apply.
 Say clearly whether it is safe to drive. Never invent data that is not in the input. If the data is not enough, say what to check.
 The car is in Ontario, Canada: use km and °C.
-Each code may list alreadyTriedNoHelp: fixes he already tried that did not clear it. Treat those as ruled out and move to the next most likely cause.`;
+Each code may list alreadyTriedNoHelp: fixes he already tried that did not clear it. Treat those as ruled out and move to the next most likely cause.
+ownerNotes are things he has noticed about the car, like when the problem shows up (after remote start, cold mornings, after filling up). Use them: explain what the pattern says about the cause, and say plainly when a pattern is only when the car's own test runs rather than the cause.
+When every simple fix has been tried, go deeper: name the specific test a shop would do (for example an EVAP smoke test), known Nissan problems for this car, and what to ask for so he isn't charged to repeat what he already did.
+history is the earlier back-and-forth in this conversation. Don't repeat yourself; build on it. Ask one follow-up question only when the answer would change what to do next.`;
 
 const SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['summary', 'causes', 'steps', 'answer'],
+  required: ['summary', 'causes', 'steps', 'answer', 'followUp'],
   properties: {
     summary: { type: 'string', description: '2-3 sentences: most likely cause and whether it is safe to drive.' },
     causes: {
@@ -35,7 +38,8 @@ const SCHEMA = {
       },
     },
     steps: { type: 'array', items: { type: 'string' }, description: 'What to do next, in order. 2-4 short steps.' },
-    answer: { type: ['string', 'null'], description: 'Answer to his question, or null if he asked none.' },
+    answer: { type: ['string', 'null'], description: 'Answer to what he just said or asked, or null if he said nothing.' },
+    followUp: { type: ['string', 'null'], description: 'One short question back to him that would most help narrow it down, or null.' },
   },
 };
 
@@ -54,7 +58,7 @@ export default {
     const url = new URL(req.url);
 
     if (url.pathname === '/diagnose' && req.method === 'POST') {
-      const { context, question } = await req.json();
+      const { context, question, history = [] } = await req.json();
       const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
       const msg = await client.beta.messages.create({
         model: 'claude-opus-5-5',
@@ -66,7 +70,7 @@ export default {
         messages: [
           {
             role: 'user',
-            content: `Car data:\n${JSON.stringify(context, null, 1)}\n\n${question ? 'His question: ' + question : 'He did not ask a question. Set answer to null.'}`,
+            content: `Car data:\n${JSON.stringify(context, null, 1)}\n\nEarlier in this conversation:\n${JSON.stringify(history.slice(-8), null, 1)}\n\n${question ? 'What he just said or asked: ' + question : 'He did not say anything new. Set answer to null.'}`,
           },
         ],
       });

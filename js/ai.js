@@ -5,6 +5,7 @@
 import * as store from './data/store.js';
 import { describe } from './data/codes.js';
 import { triedFor, rankCauses } from './data/tried.js';
+import { notes, thread } from './data/notes.js';
 import { uniqueCodes, batteryStatus, coolingStatus, fuelStatus } from './data/health.js';
 
 export async function buildContext() {
@@ -30,6 +31,7 @@ export async function buildContext() {
       fuel: pick(fuelStatus(drives, scan)),
     },
     drivesRecorded: drives.length,
+    ownerNotes: notes().map((n) => ({ date: new Date(n.at).toISOString().slice(0, 10), text: n.text })),
   };
 }
 
@@ -40,7 +42,7 @@ export async function askForHelp(question = '') {
     const res = await fetch(s.workerUrl.replace(/\/$/, '') + '/diagnose', {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: 'Bearer ' + s.appToken },
-      body: JSON.stringify({ context, question }),
+      body: JSON.stringify({ context, question, history: thread().map((t) => ({ q: t.q, summary: t.a && t.a.summary, answer: t.a && t.a.answer, followUp: t.a && t.a.followUp })) }),
     });
     if (!res.ok) throw new Error('The help service answered with an error (' + res.status + ').');
     return { ...(await res.json()), source: 'claude' };
@@ -66,6 +68,28 @@ function localAnswer(ctx, question) {
   const ranked = rankCauses(codes[0].code, d.fixes || []);
   const fixes = ranked.next;
   const evap = /^P04(4|5)/.test(codes[0].code) && !ranked.done.length;
+  const said = (ctx.ownerNotes || []).map((n) => n.text.toLowerCase()).join(' ') + ' ' + (question || '').toLowerCase();
+  if (ranked.allTried || (ranked.done.length && question)) {
+    const evapAny = /^P04(4|5)/.test(codes[0].code);
+    const remote = /remote/.test(said);
+    return {
+      summary: evapAny
+        ? `You've tried the usual fixes and the ${codes[0].code} leak is still there. That's common with small EVAP leaks: they're often too small to see, so the next step is to find it with smoke instead of guessing.` +
+          (remote ? ' About remote start: the car runs its leak test after it has sat for hours and then idles, which is exactly what remote start does. So remote start is likely when the test gets its chance to run, not the cause of the leak.' : '')
+        : `You've tried the easy fixes for ${codes[0].code}. The next step is a proper test at a shop, so you're not just swapping parts.`,
+      causes: [],
+      steps: evapAny
+        ? [
+            'Get an EVAP smoke test. A shop pumps harmless smoke into the system and watches where it comes out. Usually about $100 to $150, and it finds leaks too small to see.',
+            'Look at the gas filler neck behind the fuel door and under the car. Road salt rusts it, and a pinhole there causes this code.',
+            'Ask a Nissan dealer to check your VIN for bulletins or software updates about EVAP codes.',
+            'If the smoke test finds nothing, the fuel tank pressure sensor on top of the tank can report a leak that isn\'t there.',
+          ]
+        : ['Take it to a shop for a proper test of the system this code is about.', 'Show them the list of things you already tried, so they don\'t charge you to repeat them.'],
+      followUp: evapAny && !remote ? 'Does the light come back at a certain time, like after remote start, on cold mornings, or after filling up?' : null,
+      answer: question ? 'Thanks, I added that to what the app knows about the car. ' + (remote && evapAny ? 'Remote start lines up with when the leak test runs.' : 'For a deeper answer, the Claude help service needs to be set up.') : null,
+    };
+  }
   return {
     summary: evap
       ? 'Most likely a loose or worn gas cap, or a stuck purge valve. The leak test failed on a cold start with the tank about half full, and nothing else in the engine looks off. Safe to drive while you sort it out.'
