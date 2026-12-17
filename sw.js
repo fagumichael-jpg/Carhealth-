@@ -1,12 +1,12 @@
 // Keeps the app working with no signal (in a parking lot, say). Bump VERSION to push an update.
-const VERSION = 'v1.3.0';
+const VERSION = 'v1.4.0';
 const FILES = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'fonts/atkinson-400.woff2', 'fonts/atkinson-700.woff2',
   'icons/icon-192.png', 'icons/icon-512.png',
   'js/main.js', 'js/car.js', 'js/ai.js', 'js/ui/util.js',
   'js/obd/elm327.js', 'js/obd/obd.js', 'js/obd/transport-ble.js', 'js/obd/transport-sim.js',
-  'js/data/store.js', 'js/data/health.js', 'js/data/codes.js', 'js/data/practice-seed.js', 'js/data/maintenance.js', 'js/data/tried.js', 'js/data/notes.js',
+  'js/data/store.js', 'js/data/health.js', 'js/data/codes.js', 'js/data/practice-seed.js', 'js/data/maintenance.js', 'js/data/tried.js', 'js/data/notes.js', 'js/data/checklists.js',
 ];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));

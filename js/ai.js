@@ -6,6 +6,7 @@ import * as store from './data/store.js';
 import { describe } from './data/codes.js';
 import { triedFor, rankCauses } from './data/tried.js';
 import { notes, thread } from './data/notes.js';
+import { checklistFor, progressFor } from './data/checklists.js';
 import { uniqueCodes, batteryStatus, coolingStatus, fuelStatus } from './data/health.js';
 
 export async function buildContext() {
@@ -20,7 +21,7 @@ export async function buildContext() {
     car: '2017 Nissan Maxima, 3.5L VQ35DE V6, CVT',
     scannedAt: scan ? new Date(scan.at).toISOString() : null,
     engineLightOn: scan ? scan.mil : null,
-    codes: codes.map((c) => ({ code: c.code, kinds: c.kinds, module: c.module, meaning: describe(c.code).title, firstSeen: new Date(firstSeen[c.code]).toISOString().slice(0, 10), alreadyTriedNoHelp: Object.entries(triedFor(c.code)).filter(([, v]) => !v.fixed).map(([k]) => k), ownerSaysFixedBy: Object.entries(triedFor(c.code)).filter(([, v]) => v.fixed).map(([k]) => k) })),
+    codes: codes.map((c) => ({ code: c.code, kinds: c.kinds, module: c.module, meaning: describe(c.code).title, firstSeen: new Date(firstSeen[c.code]).toISOString().slice(0, 10), alreadyTriedNoHelp: Object.entries(triedFor(c.code)).filter(([, v]) => !v.fixed).map(([k]) => k), ownerSaysFixedBy: Object.entries(triedFor(c.code)).filter(([, v]) => v.fixed).map(([k]) => k), homeChecks: homeChecks(c.code) })),
     freezeFrame: scan?.freeze || null,
     distanceWithLightOnKm: scan?.distMil ?? null,
     misfiresLastDrive: scan?.misfires || null,
@@ -104,4 +105,13 @@ function localAnswer(ctx, question) {
         : 'Yes, that should be fine. This problem does not affect how the car drives. If anything changes, like a warning light flashing or a strong smell, stop and check.'
       : null,
   };
+}
+
+// The at-home checklist results for a code, in words, so Claude doesn't repeat checks already done.
+function homeChecks(code) {
+  const cl = checklistFor(code);
+  if (!cl) return [];
+  const p = progressFor(code);
+  const W = { ok: 'looked fine', bad: 'found a problem', skip: 'skipped' };
+  return cl.steps.filter((s) => p[s.id]).map((s) => ({ check: s.title, result: W[p[s.id].s] }));
 }

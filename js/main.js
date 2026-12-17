@@ -6,12 +6,13 @@ import { evaluate, engineCard, batteryStatus, coolingStatus, fuelStatus, overall
 import { maintStatus, maintCard, setOdometer, markDone, seedPracticeMaint } from './data/maintenance.js';
 import { askForHelp } from './ai.js';
 import { rankCauses, markTried, undoTried } from './data/tried.js';
+import { checklistFor, progressFor, setStep, resetChecklist } from './data/checklists.js';
 import { notes, addNote, removeNote, thread, addTurn, clearThread } from './data/notes.js';
 import { SCENARIOS } from './obd/transport-sim.js';
 import { bleSupported } from './obd/transport-ble.js';
 import { esc, ICON, SYMBOL, COLOR, FG, back, temp, tempUnit, toTemp, speed, dist, speedUnit, toSpeed, dayName, when, lineChart, barChart, carMap } from './ui/util.js';
 
-export const VERSION = '1.3.0';
+export const VERSION = '1.4.0';
 const app = document.getElementById('app');
 const ui = {}; // per-screen state (open sections etc.)
 
@@ -22,7 +23,7 @@ async function load() {
 }
 
 // ---------------- shell ----------------
-const ROUTES = { '': home, normal, trips, trip, selftests, engine, battery, cooling, fuel, modules, help, live, settings: settingsScreen, history, economy, maintenance };
+const ROUTES = { '': home, fix, normal, trips, trip, selftests, engine, battery, cooling, fuel, modules, help, live, settings: settingsScreen, history, economy, maintenance };
 
 async function render() {
   const name = location.hash.replace(/^#\/?/, '').split('?')[0];
@@ -167,6 +168,23 @@ const ACTIONS = {
     if (f) markTried(code, f.name);
     render();
   },
+  step: (id) => ((ui.step = ui.step === id ? null : id), render()),
+  stepSet: (arg) => {
+    const [code, id, st] = arg.split('|');
+    const cur = progressFor(code)[id];
+    setStep(code, id, cur && cur.s === st ? null : st);
+    if (st === 'bad') ui.step = id;
+    else {
+      const list = checklistFor(code);
+      const p = progressFor(code);
+      const next = list && list.steps.find((x) => !p[x.id]);
+      ui.step = next ? next.id : null;
+    }
+    render();
+    const el = ui.step && document.getElementById('step-' + ui.step);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  },
+  fixReset: (code) => (resetChecklist(code), (ui.step = null), render()),
   tripKey: (k) => ((ui.tripKey = k), render()),
   fixed: (arg) => {
     const [code, i] = arg.split('|');
@@ -286,6 +304,7 @@ const SYS_ICON = {
   fuel: '<path d="M27 6L13 27h10l-3 15 15-22H25z"/>',
   economy: '<path d="M10 40V10a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v30"/><path d="M7 40h26"/><rect x="14" y="12" width="12" height="9" rx="1"/><path d="M30 18h4a3 3 0 0 1 3 3v12a2.5 2.5 0 0 0 5 0V17l-5-5"/>',
   maint: '<path d="M30 8a9 9 0 0 0-8.5 12L8 33.5a3.5 3.5 0 0 0 5 5L26.5 25A9 9 0 0 0 39 15l-5.5 5.5-5-1-1-5z"/>',
+  check: '<rect x="9" y="6" width="30" height="36" rx="4"/><path d="M17 6v-2h14v2"/><path d="M15 19l3 3 6-6M15 31l3 3 6-6M28 20h6M28 32h6"/>',
   trips: '<path d="M8 38c6 0 6-10 12-10s6 10 12 10 6-12 8-20"/><circle cx="40" cy="12" r="4"/>',
   normal: '<path d="M6 38h36"/><path d="M6 30c8-12 12-12 18-4s10 6 18-10"/><path d="M6 20h36" stroke-dasharray="3 4"/>',
   other: '<circle cx="24" cy="24" r="13"/><path d="M9 14a19 19 0 0 0 0 20M39 14a19 19 0 0 1 0 20"/><path d="M24 17v9M24 31v.5"/>',
@@ -389,6 +408,13 @@ async function home({ scan, drives }) {
   </div>
   <h2 class="section">Car care</h2>
   <div class="rows">
+    ${(() => {
+      const c = scan ? uniqueCodes(scan).find((x) => checklistFor(x.code)) : null;
+      if (!c) return '';
+      const cl = checklistFor(c.code), p = progressFor(c.code);
+      const done = cl.steps.filter((x) => p[x.id]).length, bad = cl.steps.filter((x) => p[x.id] && p[x.id].s === 'bad').length;
+      return rowItem({ id: 'check', tone: bad ? 'red' : 'yellow', title: 'Fix-it checklist', word: `${done} of ${cl.steps.length}`, reason: `${c.code}: ${bad ? bad + ' problem' + (bad > 1 ? 's' : '') + ' found. ' : ''}Step-by-step checks you can do at home.` }, '#/fix?' + c.code);
+    })()}
     ${rowItem({ ...mc, title: 'Upcoming maintenance', reason: due ? `${due} item${due > 1 ? 's' : ''} due or coming up. ${mc.reason}` : mc.reason }, '#/maintenance')}
     ${rowItem({ id: 'trips', tone: last ? 'blue' : 'gray', title: 'Trips', word: last ? `${drives.length} saved` : 'None yet', reason: last ? `Last trip ${dayName(last.at)}: ${dist(last.distanceKm)}${last.economy ? ', ' + last.economy.toFixed(1) + ' L/100 km' : ''}.` : 'Drives are saved here while the app is connected.' }, '#/trips')}
     ${learn.done
@@ -438,6 +464,73 @@ function evapScore(drives) {
   return `<div class="affects"><div class="label">Leak test score over time</div>
     <div class="body" style="font-size:18px"><b class="fg-${e.now < 0.25 ? 'yellow' : 'green'}">${w}.</b> Higher is better. If a fix works, this climbs back into the green band after the next overnight test.</div>
     ${lineChart({ points: e.series.map((p) => ({ at: p.at, v: p.v * 100 })), band: e.band && { lo: e.band.lo * 100, hi: Math.min(100, e.band.hi * 100) }, min: 0, max: 100, fmt: (v) => Math.round(v) + '%', unitLabel: 'Room before the test fails', label: 'EVAP leak test score over time' })}</div>`;
+}
+
+function fixButton(code) {
+  const cl = checklistFor(code), p = progressFor(code);
+  const done = cl.steps.filter((x) => p[x.id]).length;
+  return `<a class="btn fix-btn" href="#/fix?${esc(code)}"><span>${sysIcon('check')}</span><span>Fix-it checklist<small>${done ? `${done} of ${cl.steps.length} checked` : `${cl.steps.length} checks you can do at home`}</small></span><span class="chev">›</span></a>`;
+}
+
+// ---- Fix-it checklist ----
+async function fix({ scan }) {
+  const code = decodeURIComponent(location.hash.split('?')[1] || '') || (scan ? (uniqueCodes(scan).find((c) => checklistFor(c.code)) || {}).code : '');
+  const cl = code && checklistFor(code);
+  if (!cl) return `${back('#/engine')}<h1>Fix-it checklist</h1><div class="body">There's no checklist for this code yet. Tap Ask and describe what's happening.</div>`;
+  const p = progressFor(code);
+  const tried = Object.fromEntries(rankCauses(code, describe(code).fixes || []).done.map((f) => [f.name, f]));
+  const done = cl.steps.filter((x) => p[x.id]).length;
+  const bad = cl.steps.filter((x) => p[x.id] && p[x.id].s === 'bad');
+  if (ui.step === undefined || (ui.stepCode !== code)) {
+    const next = cl.steps.find((x) => !p[x.id]);
+    ui.step = next ? next.id : null;
+    ui.stepCode = code;
+  }
+  const said = notes().slice(-3);
+  const ST = { ok: ['✓', 'Looked fine', 'b-green'], bad: ['!', 'Found a problem', 'b-red'], skip: ['–', 'Skipped', 'b-gray'] };
+  return `${back('#/engine')}
+    <div class="stack6"><div class="eyebrow">Fix-it checklist</div><h1>${esc(code)} · ${esc(cl.title)}</h1></div>
+    <div class="card fix-head">
+      <div class="row" style="justify-content:space-between"><b style="font-size:20px">${done} of ${cl.steps.length} checked</b>${bad.length ? `<span class="chip-red">${bad.length} problem${bad.length > 1 ? 's' : ''} found</span>` : ''}</div>
+      <div class="prog"><div class="bar"><div style="width:${Math.round((done / cl.steps.length) * 100)}%"></div></div></div>
+      <div class="body" style="font-size:18px">${esc(cl.intro)}</div>
+      <div class="small muted">${esc(cl.safety)}</div>
+    </div>
+    ${Object.keys(tried).length || said.length ? `<div class="card fix-known"><div class="label-sm">What we know so far</div>
+      ${Object.values(tried).map((f) => `<div class="tried-row"><span class="badge xs ${f.fixed ? 'b-green' : 'b-gray'}">${f.fixed ? '✓' : '✕'}</span><div>${esc(f.name.replace(/ \(.*\)$/, ''))}: ${f.fixed ? 'you said it fixed it' : 'tried, didn\'t help'}</div></div>`).join('')}
+      ${said.map((n) => `<div class="tried-row"><span class="badge xs b-blue">“</span><div>${esc(n.text)}</div></div>`).join('')}</div>` : ''}
+    ${bad.length ? `<div class="card fix-bad"><div class="label-sm">Problems found</div>${bad.map((x) => `<div class="body" style="font-size:18px"><b>${esc(x.title)}:</b> ${esc(x.fix)}</div>`).join('')}</div>` : ''}
+    <div class="steps">${cl.steps
+      .map((x, i) => {
+        const st = p[x.id];
+        const open = ui.step === x.id;
+        const t = x.tried && tried[x.tried];
+        return `<div class="card step${open ? ' open' : ''}${st ? ' s-' + st.s : ''}" id="step-${x.id}">
+          <button class="step-head" data-act="step" data-arg="${x.id}" aria-expanded="${open}">
+            <span class="badge sm ${st ? ST[st.s][2] : 'b-num'}" aria-hidden="true">${st ? ST[st.s][0] : i + 1}</span>
+            <span class="step-t"><b>${esc(x.title)}</b><small>${esc(x.level)} · ${esc(x.time)} · ${esc(x.cost)}</small>${st ? `<small class="st-${st.s}">${ST[st.s][1]}, ${esc(dayName(st.at))}</small>` : t ? `<small class="st-skip">${t.fixed ? 'You said this fixed it' : 'Tried already, didn\'t help'}</small>` : ''}</span>
+            <span class="chev" aria-hidden="true">${open ? '˅' : '›'}</span>
+          </button>
+          ${open ? `<div class="step-body">
+            ${x.need.length ? `<div class="label-sm">You need</div><div class="need">${x.need.map((n) => `<span>${esc(n)}</span>`).join('')}</div>` : ''}
+            <div class="label-sm">How</div>
+            ${x.how.map((h, j) => `<div class="row how"><span class="num">${j + 1}</span><span>${esc(h)}</span></div>`).join('')}
+            <div class="pf ok"><b>Looks fine if:</b> ${esc(x.pass)}</div>
+            <div class="pf bad"><b>Problem if:</b> ${esc(x.fail)}</div>
+            ${st && st.s === 'bad' ? `<div class="pf todo"><b>What to do:</b> ${esc(x.fix)}</div>` : ''}
+            <div class="step-btns">
+              <button class="yn yes${st && st.s === 'ok' ? ' on' : ''}" data-act="stepSet" data-arg="${esc(code)}|${x.id}|ok">✓ Looks fine</button>
+              <button class="yn no${st && st.s === 'bad' ? ' on' : ''}" data-act="stepSet" data-arg="${esc(code)}|${x.id}|bad">! Found a problem</button>
+              <button class="yn skip${st && st.s === 'skip' ? ' on' : ''}" data-act="stepSet" data-arg="${esc(code)}|${x.id}|skip">Skip</button>
+            </div>
+          </div>` : ''}
+        </div>`;
+      })
+      .join('')}</div>
+    <div class="card fix-confirm"><div class="label-sm">How to know it's fixed</div><div class="body" style="font-size:18px">${esc(cl.confirm)}</div>
+      <a class="btn outline" href="#/selftests">Open Self-tests</a></div>
+    <a class="btn describe-go" href="#/help">Still stuck? Tell me what's happening</a>
+    ${done ? `<button class="link-btn" data-act="fixReset" data-arg="${esc(code)}">Start the checklist over</button>` : ''}`;
 }
 
 async function engine({ scan, scans, drives }) {
@@ -493,6 +586,7 @@ async function engine({ scan, scans, drives }) {
           <div class="safe ${okSafe ? 'ok' : 'bad'}"><span class="badge sm ${okSafe ? 'b-green' : 'b-red'}" aria-hidden="true">${okSafe ? '✓' : '!'}</span><span>${esc(d.safe)}</span></div>
           <div class="body" style="font-size:19px">${esc(d.detail)}</div>
           ${fixes.length ? causesBox(c.code, fixes) : ''}
+          ${checklistFor(c.code) ? fixButton(c.code) : ''}
           ${d.effects && d.effects.length ? `<div class="affects"><div class="label">What it affects</div>${d.effects
             .map((e) => `<div class="affect"><span class="badge xs ${e.ok ? 'b-green' : 'b-yellow'}" aria-hidden="true">${e.ok ? '✓' : '!'}</span><div><b>${esc(e.name)}</b> <span class="muted">${esc(e.note)}</span></div></div>`)
             .join('')}</div>` : ''}
