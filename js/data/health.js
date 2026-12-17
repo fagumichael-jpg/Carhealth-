@@ -139,13 +139,13 @@ export function batteryStatus(drives) {
   const drive = evaluate(drives, 'driveV');
   const tone = worst(crank.tone, idle.tone, drive.tone);
   let word = 'Good';
-  let reason = 'Starting and charging look normal.';
+  let reason = 'Battery, starter and charging look normal.';
   if (crank.tone === 'gray' && idle.tone === 'gray') (word = 'Not checked yet'), (reason = 'Needs a drive with the app connected.');
   else if (crank.tone === 'red') (word = 'Weak'), (reason = 'Starting voltage is very low. Battery may fail soon.');
   else if (crank.tone === 'yellow' && crank.dir < 0) (word = 'Getting weaker'), (reason = 'Starting power is dropping. Get it tested.');
   else if (idle.tone !== 'green' && idle.tone !== 'gray') (word = 'Check charging'), (reason = 'Charging voltage at idle is out of its usual range.');
   else if (drive.tone !== 'green' && drive.tone !== 'gray') (word = 'Check charging'), (reason = 'Charging voltage while driving is out of its usual range.');
-  return { id: 'battery', tone, word, reason, title: 'Battery', parts: { crank, idle, drive } };
+  return { id: 'battery', tone, word, reason, title: 'Electrical monitoring', parts: { crank, idle, drive } };
 }
 
 export function coolingStatus(drives) {

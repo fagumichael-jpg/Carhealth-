@@ -12,7 +12,7 @@ import { SCENARIOS } from './obd/transport-sim.js';
 import { bleSupported } from './obd/transport-ble.js';
 import { esc, ICON, SYMBOL, COLOR, FG, back, temp, tempUnit, toTemp, speed, dist, speedUnit, toSpeed, dayName, when, lineChart, barChart, carMap } from './ui/util.js';
 
-export const VERSION = '1.4.0';
+export const VERSION = '1.5.0';
 const app = document.getElementById('app');
 const ui = {}; // per-screen state (open sections etc.)
 
@@ -687,7 +687,7 @@ async function battery({ drives, scan }) {
   const parts = electricalParts(drives, scan);
   const bs = batteryStrength(drives);
   return `${back()}
-    <div class="stack6"><div class="eyebrow">Early warning</div><h1>Battery and electrical</h1></div>
+    <div class="stack6"><div class="eyebrow">Battery, starter and alternator</div><h1>Electrical monitoring</h1></div>
     ${bs ? `<section class="hero t-${bs.tone}" style="gap:10px"><div class="label-sm">Battery check</div>
       <div class="row"><span class="hero-dot" aria-hidden="true">${SYMBOL[bs.tone]}</span><div class="stack6"><h1 style="font-size:30px">Battery is ${esc(bs.word.toLowerCase())}</h1>
       <div class="hero-sub">Starting: ${bs.crank.toFixed(1)} V${bs.rest != null ? ` · Car off: ${bs.rest.toFixed(1)} V` : ''}</div></div></div>
