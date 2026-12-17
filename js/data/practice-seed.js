@@ -1,6 +1,7 @@
 // Six weeks of pretend history for practice mode, so the trend graphs and "normal" bands
 // have something to show. The story: the battery's starting voltage began dropping 3 weeks
-// ago, and a small EVAP leak (P0456) set the engine light 3 days ago.
+// ago, a small EVAP leak (P0456) set the engine light 3 days ago, and the right rear tire
+// started losing air slowly about 10 days ago.
 
 import * as store from './store.js';
 
@@ -28,6 +29,8 @@ export async function seedPracticeHistory() {
       const mis3 = r() < 0.15 ? 1 : 0;
       const dur = Math.round(15 + r() * 30);
       const trace = fakeTrace(dur, cold, r);
+      const tireBase = 228 + ambient * 0.6; // cold air = lower pressure, about 0.6 kPa per °C
+      const leak = i >= 32 ? (i - 32) * 2.4 : 0;
       const km = Math.round(trace.reduce((a, p) => a + (p.speed * 10) / 3600, 0));
       await store.add('drives', {
         at,
@@ -57,6 +60,14 @@ export async function seedPracticeHistory() {
         catB1: +(0.62 + noise(0.04)).toFixed(2),
         catB2: +(0.58 + noise(0.04)).toFixed(2),
         economy: +(11.4 + noise(0.7) + (ambient < 0 ? 0.6 : 0)).toFixed(1),
+        cvtTemp: Math.round(78 + noise(2.5) + (dur > 35 ? 3 : 0)),
+        cvtMax: Math.round(86 + noise(3)),
+        cvtDeg: Math.round(44000 + i * 45 + k * 20),
+        cvtSlip: +(1.2 + noise(0.3)).toFixed(1),
+        tireFL: Math.round(tireBase + 3 + noise(2)),
+        tireFR: Math.round(tireBase + noise(2)),
+        tireRL: Math.round(tireBase - 2 + noise(2)),
+        tireRR: Math.round(tireBase - 1 - leak + noise(2)),
         misfires: [1, 2, 3, 4, 5, 6].map((c) => ({ cyl: c, last: c === 3 ? mis3 : 0 })),
         practice: true,
       });

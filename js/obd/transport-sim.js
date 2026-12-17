@@ -12,6 +12,16 @@ export const SCENARIOS = {
   overheat: { label: 'Running hot', stored: [], pending: ['P0217'], permanent: [], mil: false, hot: true },
   battery: { label: 'Weak battery', stored: [], pending: [], permanent: [], mil: false, weakBattery: true },
   lean: { label: 'Vacuum leak (P0171, P0174)', stored: ['P0171', 'P0174'], pending: [], permanent: ['P0171'], mil: true, lean: true },
+  cvtHot: { label: 'CVT running hot, fluid worn', stored: [], pending: [], permanent: [], mil: false, cvtHot: true },
+  slowLeak: { label: 'Slow leak, right rear tire', stored: [], pending: [], permanent: [], mil: false, slowLeak: true },
+};
+
+// The CVT temperature formula used by Jatco CVTs, and the count that gives a temperature.
+const cvtTempOf = (n) => 0.000000002344 * n ** 5 - 0.000001387 * n ** 4 + 0.0003193 * n ** 3 - 0.03501 * n ** 2 + 2.302 * n - 36.6;
+const cvtCount = (t) => {
+  let best = 0;
+  for (let n = 0; n < 256; n++) if (Math.abs(cvtTempOf(n) - t) < Math.abs(cvtTempOf(best) - t)) best = n;
+  return best;
 };
 
 const hex = (n) => (n & 0xff).toString(16).toUpperCase().padStart(2, '0');
@@ -28,6 +38,7 @@ export class SimTransport {
     this.dataCb = () => {};
     this.discCb = () => {};
     this.flags = { echo: true, headers: false, spaces: true };
+    this.header = '7DF';
     this.connected = false;
     this.reset();
   }
@@ -167,6 +178,7 @@ export class SimTransport {
     if (c === 'S1') return (f.spaces = true), 'OK';
     if (c === 'DPN') return 'A6';
     if (c === 'DP') return 'AUTO, ISO 15765-4 (CAN 11/500)';
+    if (c.startsWith('SH')) return (this.header = c.slice(2)), 'OK';
     if (c === 'RV') return this.live().volts.toFixed(1) + 'V';
     return 'OK';
   }
@@ -237,6 +249,8 @@ export class SimTransport {
   }
 
   obd(b) {
+    if (this.header === '7E1') return this.tcm(b);
+    if (this.header === '745') return this.bcm(b);
     const mode = b[0];
     const L = this.live();
     const engineIds = [0x01, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x13, 0x14, 0x15, 0x18, 0x19, 0x1c, 0x1f, 0x20, 0x21, 0x2e, 0x2f, 0x30, 0x31, 0x33, 0x40, 0x42, 0x46, 0x49, 0x4d, 0x4e];
@@ -313,5 +327,59 @@ export class SimTransport {
       return [['7E8', [0x46, ...rec(mid, 0x80, 0x01, mid === 0x21 ? 412 : 398, 180, 0xffff)]]];
     }
     return [];
+  }
+
+  // ---- Nissan-specific: the CVT computer (answers on 7E9) ----
+  cvt() {
+    const L = this.live();
+    const top = this.s.cvtHot ? 104 : 82;
+    const temp = !L.on ? this.ambient : this.ambient + (top - this.ambient) * (1 - Math.exp(-L.t / 420)) + (L.speed > 80 ? 3 : 0);
+    const ratio = L.speed < 1 ? 2.3 : clamp(2.4 - L.speed * 0.017, 0.5, 2.4);
+    // Converter slip: locked up above 25 km/h. A worn CVT slips more.
+    const slip = L.speed > 25 ? (this.s.cvtHot ? 0.06 : 0.012) : 0.15;
+    const primary = L.on ? L.rpm * (1 - slip) : 0;
+    const secondary = primary / ratio;
+    const deg = this.s.cvtHot ? 168400 : 46200;
+    return { temp, ratio, primary, secondary, deg };
+  }
+  tcm(b) {
+    const ans = (p) => [['7E9', p]];
+    const no = () => ans([0x7f, b[0], 0x12]);
+    if (b[0] === 0x10) return ans([0x50, b[1]]);
+    if (b[0] === 0x19) return ans([0x59, 0x02, 0xff]);
+    if (b[0] === 0x18) return ans([0x58, 0x00]);
+    if (b[0] !== 0x21) return no();
+    const c = this.cvt();
+    if (b[1] === 0x03) {
+      const d = Array(16).fill(0);
+      d[0] = clamp(Math.round(c.primary / 32), 0, 255);
+      d[1] = clamp(Math.round(c.secondary / 64), 0, 255);
+      d[4] = Math.round(c.ratio * 100);
+      d[13] = cvtCount(c.temp);
+      return ans([0x61, 0x03, ...d]);
+    }
+    if (b[1] === 0x10) return ans([0x61, 0x10, 0x00, (c.deg >> 16) & 0xff, (c.deg >> 8) & 0xff, c.deg & 0xff, 0, 0]);
+    if (b[1] === 0x80) return ans([0x61, 0x80, ...[...'31020-3VX2A'].map((ch) => ch.charCodeAt(0))]);
+    return no();
+  }
+
+  // ---- Nissan-specific: tire pressures in the body computer (answers on 765) ----
+  // Practice layout only: request 2105, pressures at bytes 3-6, 1.373 kPa per count.
+  tires() {
+    const days = this.s.slowLeak ? 1 : 0;
+    const base = 228; // 33 psi, the 2017 Maxima's door-sticker pressure
+    return { FL: base + 3, FR: base, RL: base - 2, RR: base - (days ? 48 : 1) };
+  }
+  bcm(b) {
+    const ans = (p) => [['765', p]];
+    if (b[0] === 0x10) return ans([0x50, b[1]]);
+    if (b[0] === 0x19) return ans([0x59, 0x02, 0xff]);
+    if (b[0] !== 0x21) return ans([0x7f, b[0], 0x11]);
+    if (b[1] === 0x05) {
+      const t = this.tires();
+      return ans([0x61, 0x05, 0x01, 0x00, 0x00, ...[t.FL, t.FR, t.RL, t.RR].map((k) => Math.round(k / 1.373)), 0x00, 0x00]);
+    }
+    if (b[1] === 0x01) return ans([0x61, 0x01, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00]);
+    return ans([0x7f, 0x21, 0x12]);
   }
 }
