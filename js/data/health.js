@@ -7,6 +7,13 @@ import { describe } from './codes.js';
 export const LEARN_DAYS = 14;
 export const LEARN_MIN_DRIVES = 10;
 
+// Tires: the 2017 Maxima's door sticker says 33 psi (228 kPa) front and rear.
+// The dashboard light comes on about 25% below that; we go red there too.
+export const TIRE_SPEC_KPA = 228;
+const TIRE_RED_KPA = 171;
+// Nissan's CVT fluid wear counter: fluid change suggested around 210,000 (to confirm in the service manual).
+export const CVT_DEG_LIMIT = 210000;
+
 // floor = the narrowest the normal band may be, so tiny day-to-day noise isn't flagged.
 // red = hard limits that are bad on any car.
 export const METRICS = {
@@ -32,6 +39,13 @@ export const METRICS = {
   catB1: { label: 'Catalytic converter, bank 1', floor: 0.12, red: (v) => v <= 0, unit: '', dp: 2 },
   catB2: { label: 'Catalytic converter, bank 2', floor: 0.12, red: (v) => v <= 0, unit: '', dp: 2 },
   misfireTotal: { label: 'Misfires on the drive', floor: 3, red: (v) => v > 30, unit: '', dp: 0, lowerIsBetter: true },
+  cvtTemp: { label: 'Transmission fluid, normal driving', floor: 4, red: (v) => v > 105, unit: '°C', dp: 0 },
+  cvtMax: { label: 'Transmission fluid, hottest on the drive', floor: 5, red: (v) => v > 115, unit: '°C', dp: 0 },
+  cvtSlip: { label: 'Transmission slip at cruise', floor: 1.5, red: (v) => v > 8, unit: '%', dp: 1, lowerIsBetter: true },
+  tireFL: { label: 'Front left tire', floor: 10, red: (v) => v < TIRE_RED_KPA, unit: 'kPa', dp: 0 },
+  tireFR: { label: 'Front right tire', floor: 10, red: (v) => v < TIRE_RED_KPA, unit: 'kPa', dp: 0 },
+  tireRL: { label: 'Rear left tire', floor: 10, red: (v) => v < TIRE_RED_KPA, unit: 'kPa', dp: 0 },
+  tireRR: { label: 'Rear right tire', floor: 10, red: (v) => v < TIRE_RED_KPA, unit: 'kPa', dp: 0 },
 };
 
 const mean = (a) => a.reduce((s, x) => s + x, 0) / a.length;
@@ -261,4 +275,56 @@ export function electricalParts(drives, scan) {
     () => 'Warming up and holding temperature normally.',
     () => 'Warm-up or running temperature has changed. Thermostat or sensor may be failing.');
   return out;
+}
+
+// ---- transmission (CVT) ----
+export function transmissionStatus(drives, scan, setUp = true) {
+  const run = evaluate(drives, 'cvtTemp');
+  const max = evaluate(drives, 'cvtMax');
+  const slip = evaluate(drives, 'cvtSlip');
+  const lastDeg = [...drives].reverse().find((d) => d.cvtDeg != null);
+  const deg = lastDeg ? lastDeg.cvtDeg : null;
+  const wear = deg == null ? null : deg / CVT_DEG_LIMIT;
+  const codes = scan ? uniqueCodes(scan).filter((c) => /^P0(7|8|9)|^P17|^U0101/.test(c.code) || c.module === 'Transmission') : [];
+  const wearTone = wear == null ? 'gray' : wear >= 1 ? 'red' : wear >= 0.7 ? 'yellow' : 'green';
+  let tone = worst(run.tone, max.tone, slip.tone, wearTone, codes.length ? 'yellow' : 'gray');
+  let word = 'Good';
+  let reason = 'Fluid temperature and wear look normal.';
+  if (codes.length) (word = 'Has a code'), (reason = 'The transmission has a trouble code: ' + describe(codes[0].code).title.toLowerCase() + '.');
+  else if (run.tone === 'gray' && wear == null) {
+    tone = 'gray';
+    word = 'Not set up yet';
+    reason = setUp ? 'Needs a drive with the app connected.' : 'Run the transmission test once to turn this on.';
+  } else if (run.tone === 'red' || max.tone === 'red') (word = 'Too hot'), (reason = 'Transmission fluid got very hot. Heat wears a CVT out fast.');
+  else if (wearTone === 'red') (word = 'Change fluid'), (reason = 'The fluid wear counter is past Nissan\'s limit. Time for a CVT fluid change.');
+  else if (slip.tone === 'red' || slip.tone === 'yellow') (word = 'Slipping more'), (reason = 'The transmission is slipping more than it used to at highway speed.');
+  else if (run.tone === 'yellow' || max.tone === 'yellow') {
+    const hot = (run.tone === 'yellow' ? run.dir : max.dir) > 0;
+    word = hot ? 'Running warmer' : 'Running cooler';
+    reason = hot ? 'Transmission fluid runs hotter than usual. Check the fluid and the cooler.' : 'Fluid runs cooler than usual. Usually nothing to worry about.';
+  } else if (wearTone === 'yellow') (word = 'Fluid wearing'), (reason = `Fluid wear is at ${Math.round(wear * 100)}% of Nissan\'s limit. Plan a fluid change.`);
+  return { id: 'cvt', tone, word, reason, title: 'Transmission (CVT)', parts: { run, max, slip }, deg, wear, codes };
+}
+
+// ---- tire pressure ----
+export const TIRES = [['tireFL', 'Front left'], ['tireFR', 'Front right'], ['tireRL', 'Rear left'], ['tireRR', 'Rear right']];
+export function tireStatus(drives, setUp = true, specKpa = TIRE_SPEC_KPA) {
+  const ev = TIRES.map(([k, name]) => ({ ...evaluate(drives, k), name }));
+  const have = ev.filter((e) => e.now != null);
+  if (!have.length) return { id: 'tires', tone: 'gray', title: 'Tire pressure', word: 'Not set up yet', reason: setUp ? 'Needs a drive with the app connected.' : 'Run the tire test once to turn this on.', tires: ev, parts: {} };
+  const psi = (k) => k / 6.894757;
+  const low = have.reduce((a, b) => (b.now < a.now ? b : a));
+  const avgOthers = have.filter((e) => e !== low).reduce((s, e) => s + e.now, 0) / Math.max(1, have.length - 1);
+  // A slow leak: one tire sliding down week after week (drift), or clearly lower than the other three.
+  // Compared with the other tires, so cold weather (which lowers all four) isn't called a leak.
+  const others = (e) => ev.filter((x) => x !== e && x.band);
+  const leaking = ev.find((e) => e.band && e.drift < -14 && others(e).length && e.drift < others(e).reduce((s, x) => s + x.drift, 0) / others(e).length - 10);
+  let tone = 'green';
+  let word = 'Good';
+  let reason = 'All four tires are at the right pressure.';
+  if (have.some((e) => e.tone === 'red')) (tone = 'red'), (word = 'Low tire'), (reason = `${low.name} tire is very low (${Math.round(psi(low.now))} psi). Add air before driving far.`);
+  else if (leaking) (tone = 'yellow'), (word = 'Slow leak?'), (reason = `${leaking.name} tire keeps losing air week after week. Have it checked for a nail.`);
+  else if (have.length > 1 && avgOthers - low.now >= 20) (tone = 'yellow'), (word = 'One tire low'), (reason = `${low.name} tire is ${Math.round(psi(avgOthers - low.now))} psi lower than the others.`);
+  else if (specKpa - low.now >= 28) (tone = 'yellow'), (word = 'Add air'), (reason = `${low.name} tire is at ${Math.round(psi(low.now))} psi. The door sticker says ${Math.round(psi(specKpa))}.`);
+  return { id: 'tires', tone, title: 'Tire pressure', word, reason, tires: ev, low, parts: Object.fromEntries(ev.map((e) => [e.key, e])) };
 }

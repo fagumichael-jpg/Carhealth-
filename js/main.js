@@ -2,7 +2,8 @@ import { car } from './car.js';
 import * as store from './data/store.js';
 import { seedPracticeHistory } from './data/practice-seed.js';
 import { describe, TAGS } from './data/codes.js';
-import { evaluate, engineCard, batteryStatus, coolingStatus, fuelStatus, overall, uniqueCodes, learningState, METRICS, economyStatus, batteryStrength, electricalParts } from './data/health.js';
+import { evaluate, engineCard, batteryStatus, coolingStatus, fuelStatus, overall, uniqueCodes, learningState, METRICS, economyStatus, batteryStrength, electricalParts, transmissionStatus, tireStatus, TIRES, TIRE_SPEC_KPA, CVT_DEG_LIMIT } from './data/health.js';
+import { toPsi, probeReport } from './obd/nissan.js';
 import { maintStatus, maintCard, setOdometer, markDone, seedPracticeMaint } from './data/maintenance.js';
 import { askForHelp } from './ai.js';
 import { rankCauses, markTried, undoTried } from './data/tried.js';
@@ -12,7 +13,7 @@ import { SCENARIOS } from './obd/transport-sim.js';
 import { bleSupported } from './obd/transport-ble.js';
 import { esc, ICON, SYMBOL, COLOR, FG, back, temp, tempUnit, toTemp, speed, dist, speedUnit, toSpeed, dayName, when, lineChart, barChart, carMap } from './ui/util.js';
 
-export const VERSION = '1.5.0';
+export const VERSION = '1.6.0';
 const app = document.getElementById('app');
 const ui = {}; // per-screen state (open sections etc.)
 
@@ -23,7 +24,7 @@ async function load() {
 }
 
 // ---------------- shell ----------------
-const ROUTES = { '': home, fix, normal, trips, trip, selftests, engine, battery, cooling, fuel, modules, help, live, settings: settingsScreen, history, economy, maintenance };
+const ROUTES = { '': home, fix, normal, trips, trip, selftests, engine, battery, cooling, fuel, modules, help, live, settings: settingsScreen, history, economy, maintenance, cvt, tires, nissan: nissanTest };
 
 async function render() {
   const name = location.hash.replace(/^#\/?/, '').split('?')[0];
@@ -201,6 +202,41 @@ const ACTIONS = {
     if (f) undoTried(code, f.name);
     render();
   },
+  tireKey: (k) => ((ui.tireKey = k), render()),
+  probe: async () => {
+    const steps = ['Talking to the transmission', 'Talking to the body computer (tires)'];
+    overlay('Testing transmission and tires', steps);
+    try {
+      await car.testNissan((name) => overlay('Testing transmission and tires', steps, name.startsWith('Body') ? 1 : 0));
+      ui.tireCand = 0;
+    } catch (err) {
+      alertBox(err.message);
+    }
+    closeOverlay();
+    render();
+  },
+  cvtYes: () => (nset('cvtOk', true), render()),
+  cvtNo: () => ((ui.showProbe = true), alertBox('Thanks. Tap "Copy the results" and send them to Claude so it can fix the layout for this car.'), render()),
+  cvtOff: () => (nset('cvtOk', false), render()),
+  tireYes: () => {
+    const p = nget('lastProbe');
+    const c = p && p.tires[ui.tireCand || 0];
+    if (c) nset('tireProfile', { req: c.req, off: c.off, scale: c.scale });
+    render();
+  },
+  tireNo: () => ((ui.tireCand = (ui.tireCand || 0) + 1), render()),
+  tireOff: () => (nset('tireProfile', null), render()),
+  copyProbe: async () => {
+    const p = nget('lastProbe');
+    if (!p) return;
+    try {
+      await navigator.clipboard.writeText(probeReport(p));
+      ui.copied = true;
+    } catch {
+      ui.showProbe = true;
+    }
+    render();
+  },
   doneAsk: (id) => ((ui.doneAsk = id), render()),
   doneCancel: () => ((ui.doneAsk = null), render()),
   done: async (id) => {
@@ -307,6 +343,8 @@ const SYS_ICON = {
   check: '<rect x="9" y="6" width="30" height="36" rx="4"/><path d="M17 6v-2h14v2"/><path d="M15 19l3 3 6-6M15 31l3 3 6-6M28 20h6M28 32h6"/>',
   trips: '<path d="M8 38c6 0 6-10 12-10s6 10 12 10 6-12 8-20"/><circle cx="40" cy="12" r="4"/>',
   normal: '<path d="M6 38h36"/><path d="M6 30c8-12 12-12 18-4s10 6 18-10"/><path d="M6 20h36" stroke-dasharray="3 4"/>',
+  cvt: '<circle cx="24" cy="24" r="7"/><path d="M24 6v6M24 36v6M6 24h6M36 24h6M11 11l4 4M33 33l4 4M37 11l-4 4M15 33l-4 4"/><circle cx="24" cy="24" r="14"/>',
+  tires: '<circle cx="24" cy="24" r="17"/><circle cx="24" cy="24" r="7"/><path d="M24 7v4M24 37v4M7 24h4M37 24h4"/>',
   other: '<circle cx="24" cy="24" r="13"/><path d="M9 14a19 19 0 0 0 0 20M39 14a19 19 0 0 1 0 20"/><path d="M24 17v9M24 31v.5"/>',
 };
 const sysIcon = (id, tone) => `<svg width="30" height="30" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">${SYS_ICON[id] || SYS_ICON.other}</svg>`;
@@ -349,12 +387,14 @@ const NORMAL_GROUPS = [
   ['Sensors and self-tests', ['o2B1', 'o2B2', 'catB1', 'catB2']],
   ['Idle and air flow', ['idleRpm', 'idleThrottle', 'idleMaf', 'idleTiming']],
   ['Gas use', ['economy']],
+  ['Transmission (CVT)', ['cvtTemp', 'cvtMax', 'cvtSlip']],
+  ['Tire pressure', ['tireFL', 'tireFR', 'tireRL', 'tireRR']],
 ];
 
 // Every measurement the app learns, with this car's normal band and how it's doing now.
 async function normal({ drives }) {
   const learn = learningState(drives);
-  const fmt = (k, v) => (v == null ? '–' : (METRICS[k].unit === '' && METRICS[k].dp === 2 ? Math.round(v * 100) + '% room' : v.toFixed(METRICS[k].dp) + ' ' + METRICS[k].unit));
+  const fmt = (k, v) => (v == null ? '–' : METRICS[k].unit === 'kPa' ? Math.round(toPsi(v)) + ' psi' : METRICS[k].unit === '°C' ? temp(v) : (METRICS[k].unit === '' && METRICS[k].dp === 2 ? Math.round(v * 100) + '% room' : v.toFixed(METRICS[k].dp) + ' ' + METRICS[k].unit));
   const word = { green: 'Normal', yellow: 'Drifting', red: 'Out of range', gray: 'Not enough data' };
   return `${back()}
     <div class="stack6"><div class="eyebrow">Early warning</div><h1>Your car's normal</h1>
@@ -378,7 +418,9 @@ async function normal({ drives }) {
 
 async function home({ scan, drives }) {
   const cards = [engineCard(scan), batteryStatus(drives), coolingStatus(drives), fuelStatus(drives, scan)];
-  const o = overall(cards);
+  const cvtCard = transmissionStatus(drives, scan, car.nissan.cvt);
+  const tireCard = tireStatus(drives, !!car.nissan.tires, tireSpec());
+  const o = overall([...cards, cvtCard, tireCard]);
   const eco = economyStatus(drives);
   const mc = maintCard(drives);
   const ms = maintStatus(drives);
@@ -404,6 +446,8 @@ async function home({ scan, drives }) {
   <div class="rows">
     ${rowItem(cards[2], '#/cooling')}
     ${rowItem(cards[3], '#/fuel')}
+    ${rowItem(cvtCard, '#/cvt')}
+    ${rowItem(tireCard, '#/tires')}
     ${rowItem(eco, '#/economy')}
   </div>
   <h2 class="section">Car care</h2>
@@ -422,7 +466,7 @@ async function home({ scan, drives }) {
       : `<a class="row-item learn-row" href="#/normal"><span class="sys-icon sm t-cyan">${sysIcon('normal')}</span><div class="ri-text"><div class="ri-title">Learning your car's normal</div>
           <div class="ri-sub">Day ${Math.max(0, learn.day)} of ${learn.of} · ${learn.drives} of 10 drives. Tap to see how to help it learn.</div>
           <div class="mini-bar"><div style="width:${Math.min(100, Math.round((Math.min(learn.day / learn.of, learn.drives / 10)) * 100))}%"></div></div></div><span class="chev" aria-hidden="true">›</span></a>`}
-    ${rowItem({ id: 'other', tone: 'gray', title: 'Brakes and airbags', word: 'Coming later', reason: 'ABS, airbag and CVT need Nissan-specific requests.' }, '#/modules')}
+    ${rowItem({ id: 'other', tone: 'gray', title: 'Brakes and airbags', word: 'Coming later', reason: 'ABS and airbag need Nissan-specific requests.' }, '#/modules')}
   </div>
   ${describePanel()}`;
 }
@@ -700,7 +744,7 @@ async function battery({ drives, scan }) {
     <div class="stack"><h2>Electrical parts we watch</h2>
       <div class="small muted" style="font-size:17px">Parts known to wear out on this Maxima that the app can measure.</div>
       ${parts.map((o) => `<div class="item"><span class="badge sm b-${o.tone}" aria-hidden="true">${SYMBOL[o.tone]}</span><div class="stack6" style="gap:2px"><div class="item-name">${esc(o.name)}</div><div class="item-note">${esc(o.note)}</div><div class="small muted">Watching: ${esc(o.what.toLowerCase())}</div></div></div>`).join('')}
-      <div class="small muted" style="font-size:16px">Not readable yet: CVT temperature, tire pressure sensors and the ABS module. Those need Nissan-specific requests.</div>
+      <div class="small muted" style="font-size:16px">Not readable yet: the ABS and airbag modules. Those need Nissan-specific requests.</div>
     </div>
     <a class="btn outline3" href="#/help">What's wrong? Ask for help</a>`;
 }
@@ -843,9 +887,10 @@ async function maintenance({ drives }) {
 async function modules() {
   return `${back()}
     <div class="stack6"><div class="eyebrow">Brakes, airbags, transmission</div><h1>Brakes and airbags</h1></div>
-    ${verdictCard('gray', 'Not checked yet', "We can't read these yet", 'ABS, SRS and CVT modules need Nissan-specific requests. We still have to test them on the car.')}
+    ${verdictCard('gray', 'Not checked yet', "We can't read these yet", 'The ABS and airbag modules need Nissan-specific requests. We still have to test them on the car.')}
     <div class="stack"><h2>What we can tell you now</h2>
-      <div class="table"><div class="tr"><span>ABS brake light</span><b>Check dashboard</b></div><div class="tr"><span>Airbag light</span><b>Check dashboard</b></div><div class="tr"><span>Transmission</span><b>Check dashboard</b></div></div>
+      <div class="table"><div class="tr"><span>ABS brake light</span><b>Check dashboard</b></div><div class="tr"><span>Airbag light</span><b>Check dashboard</b></div></div>
+      <a class="btn outline" href="#/cvt">Transmission (CVT) has its own page ›</a>
       <div class="muted" style="font-size:17px">For now, look at the dashboard after starting the car. The ABS and airbag lights should go off within a few seconds. CVT codes that affect emissions do show up under Engine light.</div>
     </div>
     <div class="stack"><h2>Watch for</h2>
@@ -854,6 +899,142 @@ async function modules() {
       <div class="bullet">The car jerks, slips or hesitates when speeding up</div>
     </div>
     <a class="btn outline3" href="#/help">What's wrong? Ask for help</a>`;
+}
+
+// ---------------- transmission (CVT) ----------------
+// Practice mode keeps its own test results, so pretend answers never switch on real-car readings.
+const nk = (k) => (store.settings().practice ? 'p_' : '') + k;
+const nset = (k, v) => store.saveSettings({ [nk(k)]: v });
+const nget = (k) => store.settings()[nk(k)];
+const tireSpec = () => {
+  const p = parseFloat(store.settings().tirePsi);
+  return p > 15 && p < 60 ? p * 6.894757 : TIRE_SPEC_KPA;
+};
+const psi = (k) => (k == null ? '–' : Math.round(toPsi(k)) + ' psi');
+
+async function cvt({ drives, scan }) {
+  const setUp = car.nissan.cvt;
+  const st = transmissionStatus(drives, scan, setUp);
+  const { run, max, slip } = st.parts;
+  const monthMax = drives.filter((d) => d.at > Date.now() - 30 * 86400000 && d.cvtMax != null).reduce((m, d) => Math.max(m, d.cvtMax), -99);
+  const word = (p) => (p.tone === 'green' ? 'normal' : p.tone === 'gray' ? '' : p.tone === 'red' ? 'too high' : 'unusual');
+  const body = st.tone === 'green' && run.now != null ? `The fluid runs at about ${temp(run.now)} on a normal drive, same as always. Fluid wear is at ${Math.round((st.wear || 0) * 100)}% of Nissan's limit.` : st.reason;
+  const wearPct = st.wear == null ? null : Math.min(100, Math.round(st.wear * 100));
+  return `${back()}
+    <div class="stack6"><div class="eyebrow">Transmission</div><h1>Transmission (CVT)</h1></div>
+    ${verdictCard(st.tone, st.word, st.tone === 'green' ? 'Transmission looks healthy' : st.tone === 'gray' ? 'No readings yet' : st.word, body)}
+    ${!setUp ? `<a class="btn" href="#/nissan">Turn on transmission readings</a>` : ''}
+    ${wearPct != null ? `<div class="card t-${wearPct >= 100 ? 'red' : wearPct >= 70 ? 'yellow' : 'green'}" style="padding:16px 18px;gap:8px"><div class="label-sm">Fluid wear</div>
+      <div class="headline">${wearPct}% used up</div>
+      <div class="bar" role="img" aria-label="Fluid wear ${wearPct} percent"><div style="width:${Math.max(2, wearPct)}%"></div></div>
+      <div class="body" style="font-size:18px">Nissan's computer keeps count of how hard the fluid has worked. It counts faster when the fluid runs hot. Plan a fluid change when it gets close to 100%. Counter: ${st.deg.toLocaleString()} of about ${CVT_DEG_LIMIT.toLocaleString()}.</div></div>` : ''}
+    <div class="stack"><h2>Fluid temperature</h2>
+      <div class="table">
+        <div class="tr"><span>Normal driving</span><b class="fg-${run.tone}">${run.now != null ? temp(run.now) + (word(run) ? ' · ' + word(run) : '') : '–'}</b></div>
+        <div class="tr"><span>Hottest this month</span><b class="fg-${max.tone}">${monthMax > -99 ? temp(monthMax) + (word(max) ? ' · ' + word(max) : '') : '–'}</b></div>
+        <div class="tr"><span>Slip at highway speed</span><b class="fg-${slip.tone}">${slip.now != null ? slip.now.toFixed(1) + '%' + (word(slip) ? ' · ' + word(slip) : '') : '–'}</b></div>
+      </div>
+      ${run.series.length >= 2 ? lineChart({ points: run.series.map((p) => ({ at: p.at, v: toTemp(p.v) })), band: run.band && { lo: toTemp(run.band.lo), hi: toTemp(run.band.hi) }, min: toTemp(50), max: toTemp(120), fmt: (v) => Math.round(v) + '°', unitLabel: 'Fluid temperature on each drive (' + tempUnit() + ')', label: 'Transmission fluid temperature over time' }) : ''}
+      ${learningNote(drives) ? `<div class="muted">${esc(learningNote(drives))}</div>` : ''}
+    </div>
+    <div class="stack"><h2>Why we watch this</h2>
+      <div class="body" style="font-size:18px">Nissan CVTs wear out mostly from heat and old fluid. Keeping the fluid fresh and not letting it run hot is the best way to make the transmission last.</div>
+    </div>
+    <div class="stack"><h2>Watch for</h2>
+      <div class="bullet">A shudder or shake when pulling away slowly</div>
+      <div class="bullet">A whining or humming sound that rises with speed</div>
+      <div class="bullet">The engine revs up but the car is slow to speed up</div>
+      <div class="bullet">The car suddenly feels weak (the transmission protecting itself when hot)</div>
+    </div>
+    <a class="btn outline3" href="#/help">What's wrong? Ask for help</a>`;
+}
+
+// ---------------- tire pressure ----------------
+async function tires({ drives }) {
+  const setUp = !!car.nissan.tires;
+  const st = tireStatus(drives, setUp, tireSpec());
+  const by = Object.fromEntries(st.tires.map((t) => [t.key, t]));
+  const tile = (k) => {
+    const t = by[k];
+    const tone = t.now == null ? 'gray' : st.low === t && st.tone !== 'green' ? st.tone : t.tone === 'red' ? 'red' : 'green';
+    return `<div class="card t-${tone}" style="padding:12px;gap:2px;align-items:center;text-align:center"><div class="small muted">${esc(t.name)}</div><div style="font-size:30px;font-weight:700" class="fg-${tone}">${psi(t.now)}</div></div>`;
+  };
+  const pick = ui.tireKey || (st.low ? st.low.key : 'tireFL');
+  const sel = by[pick];
+  return `${back()}
+    <div class="stack6"><div class="eyebrow">Tires</div><h1>Tire pressure</h1></div>
+    ${verdictCard(st.tone, st.word, st.tone === 'green' ? 'Tires look good' : st.tone === 'gray' ? 'No readings yet' : st.tone === 'red' ? 'A tire is very low' : 'One tire needs a look', st.reason)}
+    ${!setUp ? `<a class="btn" href="#/nissan">Turn on tire readings</a>` : ''}
+    <div class="small muted" style="text-align:center">Front of the car</div>
+    <div class="grid2">${tile('tireFL')}${tile('tireFR')}${tile('tireRL')}${tile('tireRR')}</div>
+    <div class="small muted" style="font-size:17px">From the start of each drive, when the tires are cold. The door sticker says ${Math.round(toPsi(tireSpec()))} psi.</div>
+    ${st.tires.some((t) => t.series.length >= 2) ? `<div class="stack"><h2>Over time</h2>
+      <div class="tabs">${TIRES.map(([k, n]) => `<button class="tab" data-act="tireKey" data-arg="${k}" aria-pressed="${k === pick}">${esc(n)}</button>`).join('')}</div>
+      ${sel.series.length >= 2 ? lineChart({ points: sel.series.map((p) => ({ at: p.at, v: toPsi(p.v) })), band: sel.band && { lo: toPsi(sel.band.lo), hi: toPsi(sel.band.hi) }, min: 20, max: 40, fmt: (v) => Math.round(v) + '', unitLabel: sel.name + ' tire (psi)', label: sel.name + ' tire pressure over time' }) : '<div class="muted">Needs a few drives.</div>'}
+      <div class="small muted">A tire that slowly slides down while the others stay put usually has a nail or a leaky valve.</div></div>` : ''}
+    <div class="stack"><h2>Good to know</h2>
+      <div class="bullet">Tires lose about 1 psi for every 10°F (5°C) drop in temperature. All four dropping together on a cold morning is normal.</div>
+      <div class="bullet">Fill to the number on the sticker inside the driver's door, not the number on the tire.</div>
+    </div>`;
+}
+
+// ---------------- test the Nissan modules on the car ----------------
+async function nissanTest() {
+  const s = { cvtOk: nget('cvtOk'), tireProfile: nget('tireProfile') };
+  const p = nget('lastProbe');
+  const connected = car.state === 'connected';
+  const intro = `<div class="card" style="padding:16px 18px;gap:8px"><div class="headline">How to run it</div>
+    <div class="steps-sm">
+      <div class="row"><span class="num">1</span><span>Park the car and start the engine. Leave it in Park.</span></div>
+      <div class="row"><span class="num">2</span><span>Tap the button below. It takes about 20 seconds.</span></div>
+      <div class="row"><span class="num">3</span><span>Answer the two questions it asks.</span></div>
+    </div></div>`;
+  if (!p) {
+    return `${back('#/settings', 'Settings')}
+      <div class="stack6"><div class="eyebrow">Advanced</div><h1>Test transmission and tires</h1>
+      <div class="muted" style="font-size:17px">Nissan doesn't publish how to read these, so the app asks the transmission and body computers a few questions and checks that the answers make sense.</div></div>
+      ${intro}
+      <button class="btn" data-act="probe" ${car.busy ? 'disabled' : ''}>${connected ? 'Run the test' : 'Connect and run the test'}</button>`;
+  }
+  const c = p.cvt || {};
+  const cand = (p.tires || [])[ui.tireCand || 0];
+  const tcmAnswered = Object.values(p.answers.tcm || {}).some(Boolean);
+  const bcmAnswered = Object.values(p.answers.bcm || {}).some(Boolean);
+  const cvtLooks = c.temp != null;
+  const cvtBox = s.cvtOk
+    ? `<div class="card t-green" style="padding:16px 18px;gap:8px"><div class="headline">Transmission readings are on</div><div class="body">Fluid temperature and wear are saved with every drive.</div><button class="btn quiet" data-act="cvtOff">Turn off</button></div>`
+    : cvtLooks
+      ? `<div class="card t-yellow" style="padding:16px 18px;gap:8px"><div class="headline">Do these look right?</div>
+        <div class="table">
+          <div class="tr"><span>Fluid temperature</span><b>${temp(c.temp)}</b></div>
+          <div class="tr"><span>Engine coolant</span><b>${p.live && p.live.coolant != null ? temp(p.live.coolant) : '–'}</b></div>
+          <div class="tr"><span>Fluid wear counter</span><b>${c.deg != null ? c.deg.toLocaleString() : '–'}</b></div>
+          <div class="tr"><span>Gear ratio</span><b>${c.ratio != null ? c.ratio.toFixed(2) : '–'}</b></div>
+        </div>
+        <div class="body" style="font-size:18px">After a 20-minute drive, the fluid should be close to the engine coolant temperature, about 70 to 90°C (160 to 195°F). Right after a cold start it should be close to the outside temperature.</div>
+        <div class="row"><button class="btn" data-act="cvtYes">Yes, looks right</button><button class="btn quiet" data-act="cvtNo">No</button></div></div>`
+      : `<div class="card t-gray" style="padding:16px 18px;gap:8px"><div class="headline">${tcmAnswered ? 'The transmission answered, but in a layout we don\'t know yet' : 'The transmission computer didn\'t answer'}</div>
+        <div class="body">${tcmAnswered ? 'Copy the results below and send them to Claude so it can work out the layout for this car.' : 'Make sure the engine is running, then try again. If it still doesn\'t answer, copy the results and send them to Claude.'}</div></div>`;
+  const tireBox = s.tireProfile
+    ? `<div class="card t-green" style="padding:16px 18px;gap:8px"><div class="headline">Tire readings are on</div><div class="body">Each tire's pressure is saved at the start of every drive.</div><button class="btn quiet" data-act="tireOff">Turn off</button></div>`
+    : cand
+      ? `<div class="card t-yellow" style="padding:16px 18px;gap:8px"><div class="headline">Do these match the tire pressures on your dashboard?</div>
+        <div class="small muted" style="text-align:center">Front</div>
+        <div class="grid2">${['Front left', 'Front right', 'Rear left', 'Rear right'].map((n, i) => `<div class="card" style="padding:10px;text-align:center;align-items:center;gap:0"><div class="small muted">${n}</div><div style="font-size:26px;font-weight:700">${psi(cand.kpa[i])}</div></div>`).join('')}</div>
+        <div class="body" style="font-size:18px">On the dashboard, use the screen between the gauges to show tire pressure. They should match within 1 psi.</div>
+        <div class="row"><button class="btn" data-act="tireYes">Yes, they match</button><button class="btn quiet" data-act="tireNo">No</button></div>
+        <div class="small muted">Guess ${(ui.tireCand || 0) + 1} of ${p.tires.length}</div></div>`
+      : `<div class="card t-gray" style="padding:16px 18px;gap:8px"><div class="headline">${bcmAnswered ? 'Couldn\'t find the tire pressures yet' : 'The body computer didn\'t answer'}</div>
+        <div class="body">Copy the results below and send them to Claude to work out where this car keeps them.</div></div>`;
+  return `${back('#/settings', 'Settings')}
+    <div class="stack6"><div class="eyebrow">Advanced</div><h1>Test transmission and tires</h1>
+    <div class="muted" style="font-size:17px">Last test ${esc(when(p.at))}.</div></div>
+    <h2>Transmission (CVT)</h2>${cvtBox}
+    <h2>Tire pressure</h2>${tireBox}
+    <button class="btn outline" data-act="probe" ${car.busy ? 'disabled' : ''}>Run the test again</button>
+    <button class="btn outline" data-act="copyProbe">${ui.copied ? 'Copied ✓' : 'Copy the results to send to Claude'}</button>
+    <button class="btn quiet" data-act="toggle" data-arg="showProbe">${ui.showProbe ? 'Hide raw answers' : 'Show raw answers'}</button>
+    ${ui.showProbe ? `<div class="log">${esc(probeReport(p))}</div>` : ''}`;
 }
 
 const CHIPS = ['After remote start', 'On cold mornings', 'After filling up gas', 'On the highway', 'When idling', 'After rain or a car wash'];
@@ -1037,6 +1218,7 @@ const GAUGES = [
   ['timing', 'Timing advance', (v) => v.toFixed(0), '°', -10, 50],
   ['load', 'Engine load', (v) => v.toFixed(0), '%', 0, 100],
   ['fuel', 'Fuel level', (v) => v.toFixed(0), '%', 0, 100],
+  ['cvtTemp', 'CVT fluid temp', (v) => temp(v, false), () => tempUnit(), -10, 130],
 ];
 
 function gaugeHtml() {
@@ -1101,6 +1283,13 @@ async function settingsScreen({ drives }) {
       <label class="setting"><span>Show all Bluetooth devices when pairing</span><input type="checkbox" data-set="showAllDevices" ${s.showAllDevices ? 'checked' : ''}></label>
     </div>
     ${s.adapterName ? '<button class="btn quiet" data-act="forget">Forget this adapter</button>' : ''}
+    <h2>Transmission and tires</h2>
+    <div class="table">
+      <div class="setting"><span>CVT readings</span><b>${s.practice || s.cvtOk ? 'On' : 'Not set up'}</b></div>
+      <div class="setting"><span>Tire pressure readings</span><b>${s.practice || s.tireProfile ? 'On' : 'Not set up'}</b></div>
+      <label class="setting"><span>Door sticker tire pressure (psi)</span><input class="input" style="width:90px;min-height:48px" inputmode="numeric" data-set="tirePsi" value="${esc(String(s.tirePsi ?? 33))}"></label>
+    </div>
+    <a class="btn outline" href="#/nissan">Test transmission and tires</a>
     <button class="btn outline" data-act="toggle" data-arg="showLog">${ui.showLog ? 'Hide adapter log' : 'Show adapter log'}</button>
     ${ui.showLog ? `<div class="log">${esc(car.log.slice(-120).join('\n')) || 'Empty'}</div>` : ''}
     <div class="small muted" style="text-align:center">Car health app v${VERSION}</div>`;
@@ -1117,9 +1306,9 @@ async function start() {
   store.useDatabase(s.practice);
   if (s.practice) {
     // New practice data came with new features: start the pretend history over once.
-    if (s.seedV !== 5) {
+    if (s.seedV !== 6) {
       await store.clearAll();
-      store.saveSettings({ seedV: 5 });
+      store.saveSettings({ seedV: 6 });
     }
     await seedPracticeHistory();
     seedPracticeMaint();

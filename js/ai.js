@@ -7,7 +7,7 @@ import { describe } from './data/codes.js';
 import { triedFor, rankCauses } from './data/tried.js';
 import { notes, thread } from './data/notes.js';
 import { checklistFor, progressFor } from './data/checklists.js';
-import { uniqueCodes, batteryStatus, coolingStatus, fuelStatus } from './data/health.js';
+import { uniqueCodes, batteryStatus, coolingStatus, fuelStatus, transmissionStatus, tireStatus } from './data/health.js';
 
 export async function buildContext() {
   const scans = await store.all('scans');
@@ -30,7 +30,10 @@ export async function buildContext() {
       battery: pick(batteryStatus(drives)),
       cooling: pick(coolingStatus(drives)),
       fuel: pick(fuelStatus(drives, scan)),
+      transmission: pick(transmissionStatus(drives, scan)),
+      tiresKpa: pick(tireStatus(drives)),
     },
+    cvtFluidWearCounter: transmissionStatus(drives, scan).deg,
     drivesRecorded: drives.length,
     ownerNotes: notes().map((n) => ({ date: new Date(n.at).toISOString().slice(0, 10), text: n.text })),
   };

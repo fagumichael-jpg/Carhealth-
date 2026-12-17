@@ -6,6 +6,10 @@ import { Obd } from './obd/obd.js';
 import { BleTransport } from './obd/transport-ble.js';
 import { SimTransport } from './obd/transport-sim.js';
 import * as store from './data/store.js';
+import { probe, readCvt, readTires } from './obd/nissan.js';
+
+// Tire pressure layout of the practice car (see transport-sim.js).
+const PRACTICE_TIRES = { req: '2105', off: 3, scale: 'kpa1.373' };
 
 const CORE = ['rpm', 'speed', 'coolant', 'ltftB1', 'ltftB2', 'stftB1', 'stftB2', 'maf', 'throttle', 'timing'];
 
@@ -181,6 +185,57 @@ class Car extends EventTarget {
     return ok;
   }
 
+  // ---------- Nissan modules: CVT and tire pressure ----------
+  // Only read once the person has confirmed on the Test screen that the numbers look right.
+  get nissan() {
+    const s = store.settings();
+    return s.practice ? { cvt: true, tires: PRACTICE_TIRES } : { cvt: !!s.cvtOk, tires: s.tireProfile || null };
+  }
+
+  async testNissan(onStep = () => {}) {
+    if (!(await this.connect())) throw new Error(this.error || 'Could not connect');
+    this.busy++;
+    try {
+      const p = await probe(this.obd.elm, { onStep });
+      const v = await this.obd.readMany(['rpm', 'speed', 'coolant']).catch(() => ({}));
+      p.live = { rpm: v.rpm ?? null, speed: v.speed ?? null, coolant: v.coolant ?? null };
+      store.saveSettings({ [(this.practice ? 'p_' : '') + 'lastProbe']: p });
+      return p;
+    } finally {
+      this.busy--;
+    }
+  }
+
+  async _readNissan(vals) {
+    const n = this.nissan;
+    const d = this.drive;
+    const now = Date.now();
+    const elm = this.obd.elm;
+    if (n.cvt && vals.rpm > 400 && now - (this._cvtAt || 0) > 20000) {
+      this._cvtAt = now;
+      const c = await readCvt(elm).catch(() => null);
+      if (c && c.temp != null) {
+        this.live.cvtTemp = c.temp;
+        if (d) {
+          d.cvtMax = Math.max(d.cvtMax ?? -99, c.temp);
+          if (vals.speed > 10 && c.temp >= 50) d.cvtTemps.push(c.temp);
+          if (c.deg != null) d.cvtDeg = c.deg;
+          // Torque converter slip at a steady cruise: engine speed vs. the CVT's input pulley.
+          if (vals.speed > 50 && c.primary && vals.rpm) d.cvtSlip.push(Math.max(0, ((vals.rpm - c.primary) / vals.rpm) * 100));
+        }
+      }
+    }
+    // Tires: first reading of the drive is the "cold" pressure, the fairest to compare day to day.
+    if (n.tires && d && !d.tires && now - (this._tireAt || 0) > 60000) {
+      this._tireAt = now;
+      const t = await readTires(elm, n.tires).catch(() => null);
+      if (t) {
+        d.tires = t;
+        this.live.tires = t;
+      }
+    }
+  }
+
   // ---------- background drive monitor ----------
   async _monitor() {
     const myTransport = this.transport;
@@ -204,9 +259,13 @@ class Car extends EventTarget {
         vals.volts = await obd.elm.voltage().catch(() => null);
         if (!alive()) return;
         vals.at = Date.now();
+        vals.cvtTemp = this.live.cvtTemp ?? null;
+        vals.tires = this.live.tires ?? null;
         this.live = vals;
         this.emit('live', vals);
         this._track(vals);
+        await this._readNissan(vals).catch(() => {});
+        if (!alive()) return;
         if (this.recording) this.recording.samples.push(vals);
         // Every 5 minutes once warm, read the car's own self-test results (Mode 6) while the engine runs.
         const d = this.drive;
@@ -227,7 +286,7 @@ class Car extends EventTarget {
   }
 
   _startDrive(extra) {
-    this.drive = { startAt: Date.now(), samples: 0, idleV: [], driveV: [], warmTemps: [], ltft1: [], ltft2: [], idleRpm: [], idleThr: [], idleMaf: [], idleTiming: [], fuelG: 0, maxTemp: null, startTemp: null, warmAt: null, distanceKm: 0, lastAt: null, offSince: null, ...extra };
+    this.drive = { startAt: Date.now(), samples: 0, idleV: [], driveV: [], warmTemps: [], ltft1: [], ltft2: [], idleRpm: [], idleThr: [], idleMaf: [], idleTiming: [], cvtTemps: [], cvtSlip: [], fuelG: 0, maxTemp: null, startTemp: null, warmAt: null, distanceKm: 0, lastAt: null, offSince: null, ...extra };
   }
 
   _track(v) {
@@ -329,6 +388,14 @@ class Car extends EventTarget {
       economy: d.distanceKm >= 1 ? Math.round((liters / d.distanceKm) * 1000) / 10 : null,
       misfires,
       misfireTotal: misfires ? misfires.reduce((s, c) => s + (c.last || 0), 0) : null,
+      cvtTemp: med(d.cvtTemps),
+      cvtMax: d.cvtMax != null && d.cvtMax > -99 ? Math.round(d.cvtMax) : null,
+      cvtDeg: d.cvtDeg ?? null,
+      cvtSlip: d.cvtSlip.length ? Math.round(med(d.cvtSlip) * 10) / 10 : null,
+      tireFL: d.tires ? d.tires.FL : null,
+      tireFR: d.tires ? d.tires.FR : null,
+      tireRL: d.tires ? d.tires.RL : null,
+      tireRR: d.tires ? d.tires.RR : null,
       trace: d.trace || [],
       practice: this.practice,
     };
